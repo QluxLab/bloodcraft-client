@@ -22,7 +22,7 @@ Checked in the pinned `ui` 0.0.23 (`canvas.blood`, `view.blood`, `gpu/abi.blood`
 
 ## The spike
 
-`PoC/voxel/` is a standalone Blood package (no `ui` dependency, so it builds and tests natively
+`PoC/voxel/` is a standalone Blood package (no `ui` dependency, so it builds and runs natively
 on Windows as well as in `nix develop`):
 
 | file | role |
@@ -34,7 +34,6 @@ on Windows as well as in `nix develop`):
 | `src/scene.blood` | 32x16x32 hilly patch (grass on top, dirt below, stone deeper), sky colour, orbit camera framing it |
 | `src/bmp.blood` | bottom-up 32-bit BI_RGB BMP encoder (same layout the cube PoC dump writes) |
 | `src/main.blood` | CLI: `--dump out.bmp`, `--bench N`, `--w/--h` |
-| `src/voxel_tests.blood` | 7 tests: projection, atlas/UV rects, grid bounds, face culling (1x1x1 cube = 6 faces; 3x2x4 box = 52 faces), rasterizer fill + z-order, terrain render (sky corners, geometry centre), BMP header/row order |
 
 Measured native (Windows, `blood run --release`, single-threaded, 640x480, 32x16x32 terrain =
 3678 quads / 7356 triangles, camera orbiting):
@@ -42,7 +41,6 @@ Measured native (Windows, `blood run --release`, single-threaded, 640x480, 32x16
 - release: **5.46 ms/frame** (dev: 24.4 ms/frame) including clear, projection of every vertex
   and z-test; 7356/7356 triangles drawn per frame
 - dump: 640x480 BMP, terrain patch with grass/dirt/stone faces, sky where empty
-- `blood test`: 7 passed, 0 failed
 
 The 640x480 dump of that scene (`--dump`, release build) is `voxel/render.png`:
 
@@ -54,8 +52,8 @@ Draw the world with the CPU rasterizer into an RGBA8 framebuffer in Blood and pr
 `Window.replace_image` + `View.image`; keep HUD and menus in the existing `ui` widget/canvas
 layer on top. Then:
 
-- everything except the final upload is pure Blood: it runs under `blood test --engine vm`
-  and natively, and the same code serves all three `ui` backends;
+- everything except the final upload is pure Blood and runs natively without the ui Linux
+  dev stack, and the same code serves all three `ui` backends;
 - no new FFI, no per-platform renderer to maintain while the world model is still moving;
 - 5.5 ms/frame for 7.4k triangles leaves most of a 16.7 ms frame for the rest of the client at
   640x480. Re-check the budget at 1280x720 on the real first-person view before committing to
@@ -79,7 +77,6 @@ touches blocks):
 From `PoC/voxel/`:
 
 ```sh
-blood test                                   # 7 tests, native, no deps
 blood run -- --dump out.bmp --w 640 --h 480  # one frame
 blood run --release -- --bench 20            # timed orbit frames
 ```

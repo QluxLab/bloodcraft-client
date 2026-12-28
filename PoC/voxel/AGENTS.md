@@ -5,9 +5,9 @@ how the port draws a voxel world with the current Blood stack (`pkg/ui` 0.0.23) 
 the software rasterizer. Findings, measurements and the render-path decision live in
 `../VOXEL_SPIKE.md`.
 
-- No external dependencies on purpose: `blood test` and `blood run` work natively on Windows
-  and inside `nix develop` without the ui Linux dev stack.
-- Tests live in `src/voxel_tests.blood` (`blood test` picks them up, 7 tests).
+- No external dependencies on purpose: `blood run` works natively on Windows and inside
+  `nix develop` without the ui Linux dev stack.
+- No tests and no CI job: PoC packages do not need them; verify by running `--dump`/`--bench`.
 - The CLI is headless: `--dump out.bmp` writes one frame, `--bench N` times an orbiting camera
   (`--release` gives meaningful numbers).
 - Lighting is one `shade` constant per face baked in `FACES` (`src/grid.blood`), texture is a

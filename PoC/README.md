@@ -25,7 +25,7 @@ headers). The repo flake provides it through `nix develop`.
 
 ## voxel - software voxel rasterizer spike
 
-Standalone package (no external dependencies, builds and tests natively on Windows too): a
+Standalone package (no external dependencies, builds and runs natively on Windows too): a
 voxel grid is meshed into exposed block faces, rasterized in Blood into an RGBA8 framebuffer
 (z-buffer, perspective-correct UV, nearest-sampled procedural atlas) and dumped as a 32-bit
 BMP. See `VOXEL_SPIKE.md` for the ui-package findings, measured timings and the render-path
@@ -34,7 +34,6 @@ decision.
 Run from `voxel/`:
 
 ```sh
-blood test                                  # 7 tests, no deps
 blood run -- --dump out.bmp --w 640 --h 480 # one frame
 blood run --release -- --bench 20           # timed orbit frames
 ```
