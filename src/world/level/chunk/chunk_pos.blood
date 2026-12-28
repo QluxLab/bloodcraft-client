@@ -1,0 +1,152 @@
+namespace minecraft.world.level.chunk
+
+// Port of net.minecraft.world.level.ChunkPos (record ChunkPos(int x, int z)).
+//
+// The long key form is pack(x, z) = x & 0xFFFFFFFFL | (z & 0xFFFFFFFFL) << 32,
+// so unpack/getX/getZ round-trip any int coordinates. SectionPos arithmetic is
+// inlined: blockToSectionCoord(c) = c >> 4, sectionToBlockCoord(c) = c << 4.
+//
+// Deviations:
+// - CODEC / STREAM_CODEC are deferred with the Codec framework.
+// - isValid(int, int) is deferred: it compares against
+//   ChunkPyramid.MAX_CHUNK_COORDINATE_VALUE, which is derived from the
+//   generation pyramid's dependency chain; ChunkPyramid/ChunkStatus are not
+//   ported.
+// - Methods taking a long key (getX(long), getZ(long), getRegionX(long),
+//   getRegionZ(long), pack(BlockPos), distanceSquared(long)) are kept as the
+//   static key functions is_valid-free ports: get_x/get_z/get_region_x/get_region_z.
+// - The record's generated equals/hashCode: Eq derives structural equality on
+//   (x, z) which matches the record; hash(x, z) is the record's hashCode.
+
+@derive(Copy, Eq, Show)
+pub struct ChunkPos {
+    pub x: i32,
+    pub z: i32,
+}
+
+pub const ChunkPos.REGION_SIZE: i32 = 32i32
+pub const ChunkPos.REGION_MAX_INDEX: i32 = 31i32
+
+// ChunkPos.ZERO
+pub fn ChunkPos.zero() -> ChunkPos {
+    ChunkPos { x: 0i32, z: 0i32 }
+}
+
+// ChunkPos.pack(x, z)
+pub fn ChunkPos.pack(x: i32, z: i32) -> i64 {
+    let lo = x.to_u64() & 0xFFFFFFFFu64
+    let hi = z.to_u64() & 0xFFFFFFFFu64
+    std.u64.cast_signed(lo | (hi << 32u64))
+}
+
+// ChunkPos.INVALID_CHUNK_POS = pack(1875066, 1875066)
+pub fn ChunkPos.invalid_chunk_pos() -> i64 {
+    ChunkPos.pack(1875066i32, 1875066i32)
+}
+
+// ChunkPos.unpack(long)
+pub fn ChunkPos.unpack(key: i64) -> ChunkPos {
+    ChunkPos { x: ChunkPos.get_x(key), z: ChunkPos.get_z(key) }
+}
+
+// ChunkPos.getX(long) = (int)(key & 0xFFFFFFFFL)
+pub fn ChunkPos.get_x(key: i64) -> i32 {
+    (key.to_u64() & 0xFFFFFFFFu64).to_i32()
+}
+
+// ChunkPos.getZ(long) = (int)(key >>> 32 & 0xFFFFFFFFL)
+pub fn ChunkPos.get_z(key: i64) -> i32 {
+    ((key.to_u64() >> 32u64) & 0xFFFFFFFFu64).to_i32()
+}
+
+pub fn ChunkPos.pack_self(p: ChunkPos) -> i64 {
+    ChunkPos.pack(p.x, p.z)
+}
+
+// ChunkPos.containing(BlockPos) with SectionPos.blockToSectionCoord
+pub fn ChunkPos.containing(block_x: i32, block_z: i32) -> ChunkPos {
+    ChunkPos { x: block_x >> 4, z: block_z >> 4 }
+}
+
+// ChunkPos.minFromRegion(regionX, regionZ)
+pub fn ChunkPos.min_from_region(region_x: i32, region_z: i32) -> ChunkPos {
+    ChunkPos { x: region_x << 5, z: region_z << 5 }
+}
+
+// ChunkPos.maxFromRegion(regionX, regionZ)
+pub fn ChunkPos.max_from_region(region_x: i32, region_z: i32) -> ChunkPos {
+    ChunkPos { x: (region_x << 5) + 31i32, z: (region_z << 5) + 31i32 }
+}
+
+// ChunkPos.hash(x, z): 1664525 * x + 1013904223 ^ (1664525 * (z ^ -559038737) + 1013904223)
+pub fn ChunkPos.hash(x: i32, z: i32) -> i32 {
+    let x_transform = std.i32.wrapping_add(std.i32.wrapping_mul(1664525i32, x), 1013904223i32)
+    let z_transform = std.i32.wrapping_add(std.i32.wrapping_mul(1664525i32, z ^ -559038737i32), 1013904223i32)
+    x_transform ^ z_transform
+}
+
+pub fn ChunkPos.hash_code(p: ChunkPos) -> i32 {
+    ChunkPos.hash(p.x, p.z)
+}
+
+// SectionPos.sectionToBlockCoord(x) + offset
+pub fn ChunkPos.block_x(p: ChunkPos, offset: i32) -> i32 {
+    (p.x << 4) + offset
+}
+
+pub fn ChunkPos.block_z(p: ChunkPos, offset: i32) -> i32 {
+    (p.z << 4) + offset
+}
+
+pub fn ChunkPos.min_block_x(p: ChunkPos) -> i32 { p.x << 4 }
+
+pub fn ChunkPos.min_block_z(p: ChunkPos) -> i32 { p.z << 4 }
+
+pub fn ChunkPos.max_block_x(p: ChunkPos) -> i32 { ChunkPos.block_x(p, 15i32) }
+
+pub fn ChunkPos.max_block_z(p: ChunkPos) -> i32 { ChunkPos.block_z(p, 15i32) }
+
+pub fn ChunkPos.middle_block_x(p: ChunkPos) -> i32 { ChunkPos.block_x(p, 8i32) }
+
+pub fn ChunkPos.middle_block_z(p: ChunkPos) -> i32 { ChunkPos.block_z(p, 8i32) }
+
+pub fn ChunkPos.region_x(p: ChunkPos) -> i32 { p.x >> 5 }
+
+pub fn ChunkPos.region_z(p: ChunkPos) -> i32 { p.z >> 5 }
+
+pub fn ChunkPos.region_x_of(key: i64) -> i32 { ChunkPos.get_x(key) >> 5 }
+
+pub fn ChunkPos.region_z_of(key: i64) -> i32 { ChunkPos.get_z(key) >> 5 }
+
+pub fn ChunkPos.region_local_x(p: ChunkPos) -> i32 { p.x & 31i32 }
+
+pub fn ChunkPos.region_local_z(p: ChunkPos) -> i32 { p.z & 31i32 }
+
+// contains(BlockPos)
+pub fn ChunkPos.contains(p: ChunkPos, block_x: i32, block_z: i32) -> bool {
+    block_x >= ChunkPos.min_block_x(p) && block_z >= ChunkPos.min_block_z(p) && block_x <= ChunkPos.max_block_x(p) && block_z <= ChunkPos.max_block_z(p)
+}
+
+// getChessboardDistance(int x, int z)
+pub fn ChunkPos.chessboard_distance(p: ChunkPos, x: i32, z: i32) -> i32 {
+    minecraft.util.Mth.chessboard_distance(x, z, p.x, p.z)
+}
+
+pub fn ChunkPos.chessboard_distance_to(p: ChunkPos, other: ChunkPos) -> i32 {
+    ChunkPos.chessboard_distance(p, other.x, other.z)
+}
+
+// distanceSquared(int x, int z)
+pub fn ChunkPos.distance_squared(p: ChunkPos, x: i32, z: i32) -> i32 {
+    let delta_x = std.i32.wrapping_sub(x, p.x)
+    let delta_z = std.i32.wrapping_sub(z, p.z)
+    std.i32.wrapping_add(std.i32.wrapping_mul(delta_x, delta_x), std.i32.wrapping_mul(delta_z, delta_z))
+}
+
+pub fn ChunkPos.distance_squared_to(p: ChunkPos, other: ChunkPos) -> i32 {
+    ChunkPos.distance_squared(p, other.x, other.z)
+}
+
+pub fn ChunkPos.to_string(p: ChunkPos) -> str {
+    "[${p.x}, ${p.z}]"
+}

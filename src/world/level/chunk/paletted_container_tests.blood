@@ -1,0 +1,333 @@
+namespace minecraft.world.level.chunk
+
+// Java reference: Palette (SingleValuePalette, LinearPalette, HashMapPalette,
+// GlobalPalette), Strategy, Configuration, PalettedContainer.
+
+priv fn registry(n: i32) -> minecraft.core.IdMapper<i32> {
+    let m = minecraft.core.IdMapper.new<i32>()
+    let i: i32 = 0i32
+    while i < n {
+        minecraft.core.IdMapper.add(mut m, i)
+        i += 1i32
+    }
+    m
+}
+
+priv fn is_seven(v: i32) -> bool { v == 7i32 }
+priv fn is_negative(v: i32) -> bool { v < 0i32 }
+
+test "strategy layouts and configuration tables match Java" {
+    let bs = Strategy.create_for_block_states(24i32)
+    // ceillog2(24) = 5 global bits, 16 cells per axis -> 4096 entries
+    assert bs.global_bits == 5i32
+    assert Strategy.bits_per_axis(bs) == 4i32
+    assert Strategy.count_per_axis(bs) == 16i32
+    assert Strategy.entry_count(bs) == 4096i32
+    assert Strategy.get_index(bs, 1i32, 2i32, 3i32) == 0x231i32
+    let nb = Strategy.create_for_noise_biomes(12i32)
+    assert nb.global_bits == 4i32
+    assert Strategy.count_per_axis(nb) == 4i32
+    assert Strategy.entry_count(nb) == 64i32
+    let bio = Strategy.create_for_biomes(300i32)
+    assert bio.global_bits == 9i32
+    assert Strategy.entry_count(bio) == 4096i32
+
+    assert Strategy.configuration_for_bit_count(bs, 0i32) == Configuration.Simple { kind: .Single, bits: 0i32 }
+    // 1..=4 bits all map to the 4-bit linear palette, like Java's FOUR_BITS_LINEAR
+    assert Strategy.configuration_for_bit_count(bs, 1i32) == Configuration.Simple { kind: .Linear, bits: 4i32 }
+    assert Strategy.configuration_for_bit_count(bs, 4i32) == Configuration.Simple { kind: .Linear, bits: 4i32 }
+    assert Strategy.configuration_for_bit_count(bs, 5i32) == Configuration.Simple { kind: .HashMap, bits: 5i32 }
+    assert Strategy.configuration_for_bit_count(bs, 8i32) == Configuration.Simple { kind: .HashMap, bits: 8i32 }
+    assert Strategy.configuration_for_bit_count(bs, 9i32) == Configuration.Global { bits_in_memory: 5i32, bits_in_storage: 9i32 }
+    assert Strategy.configuration_for_palette_size(bs, 1i32) == Configuration.Simple { kind: .Single, bits: 0i32 }
+    assert Strategy.configuration_for_palette_size(bs, 2i32) == Configuration.Simple { kind: .Linear, bits: 4i32 }
+    assert Strategy.configuration_for_palette_size(bs, 257i32) == Configuration.Global { bits_in_memory: 5i32, bits_in_storage: 9i32 }
+
+    assert Strategy.configuration_for_bit_count(nb, 3i32) == Configuration.Simple { kind: .Linear, bits: 3i32 }
+    assert Strategy.configuration_for_bit_count(nb, 4i32) == Configuration.Global { bits_in_memory: 4i32, bits_in_storage: 4i32 }
+    assert Strategy.configuration_for_bit_count(bio, 5i32) == Configuration.Simple { kind: .HashMap, bits: 5i32 }
+    assert Strategy.configuration_for_bit_count(bio, 9i32) == Configuration.Global { bits_in_memory: 9i32, bits_in_storage: 9i32 }
+    let g = Configuration.Global { bits_in_memory: 5i32, bits_in_storage: 9i32 }
+    assert Configuration.bits_in_memory(g) == 5i32 && Configuration.bits_in_storage(g) == 9i32 && Configuration.always_repack(g)
+    let s = Configuration.Simple { kind: .HashMap, bits: 6i32 }
+    assert Configuration.bits_in_memory(s) == 6i32 && Configuration.bits_in_storage(s) == 6i32 && !Configuration.always_repack(s)
+    let empty = Vec.new<i32>()
+    let lin = Configuration.create_palette(Configuration.Simple { kind: .Linear, bits: 4i32 }, empty)?
+    assert lin.kind == PaletteKind.Linear && lin.bits == 4i32
+    let glob = Configuration.create_palette(Configuration.Global { bits_in_memory: 5i32, bits_in_storage: 9i32 }, Vec.new<i32>())?
+    assert glob.kind == PaletteKind.Global
+}
+
+test "single, linear, hash map and global palettes" {
+    let global = registry(32i32)
+    let empty = Vec.new<i32>()
+
+    // SingleValuePalette: first value takes id 0, a second value requests 1 bit
+    let single = single_palette(empty)?
+    assert Palette.size(single, global) == 1u64
+    match try Palette.value_for(single, 0i32, global) {
+        .Err(e) => assert e == ChunkError.MissingPaletteEntry { index: 0i32 },
+        .Ok(_) => assert false,
+    }
+    let mut_s = single_palette(empty)?
+    match Palette.id_for(mut mut_s, 4i32, global) {
+        .Id { id } => assert id == 0i32,
+        .Resize { .. } => assert false,
+    }
+    assert Palette.value_for(mut_s, 0i32, global)? == 4i32
+    match Palette.id_for(mut mut_s, 4i32, global) {
+        .Id { id } => assert id == 0i32,
+        .Resize { .. } => assert false,
+    }
+    match Palette.id_for(mut mut_s, 5i32, global) {
+        .Id { .. } => assert false,
+        .Resize { bits, value } => {
+            assert bits == 1i32 && value == 5i32
+        }
+    }
+    assert Palette.maybe_has(mut_s, is_seven, global)? == false
+
+    // LinearPalette(bits 1): ids 0,1 then resize to 2 bits
+    let two = Vec.new<i32>()
+    two.push(3i32)
+    let lin = linear_palette(1i32, two)?
+    assert Palette.size(lin, global) == 1u64
+    let mut_l = linear_palette(1i32, two)?
+    match Palette.id_for(mut mut_l, 8i32, global) {
+        .Id { id } => assert id == 1i32,
+        .Resize { .. } => assert false,
+    }
+    match Palette.id_for(mut mut_l, 3i32, global) {
+        .Id { id } => assert id == 0i32,
+        .Resize { .. } => assert false,
+    }
+    match Palette.id_for(mut mut_l, 9i32, global) {
+        .Id { .. } => assert false,
+        .Resize { bits, value } => {
+            assert bits == 2i32 && value == 9i32
+        }
+    }
+    assert Palette.maybe_has(mut_l, is_seven, global)? == false
+    match try Palette.value_for(mut_l, 2i32, global) {
+        .Err(e) => assert e == ChunkError.MissingPaletteEntry { index: 2i32 },
+        .Ok(_) => assert false,
+    }
+
+    // HashMapPalette(bits 2) with duplicates dropped on construction
+    let dups = Vec.new<i32>()
+    dups.push(1i32)
+    dups.push(1i32)
+    dups.push(2i32)
+    let hm = hash_map_palette(2i32, dups)
+    assert Palette.size(hm, global) == 2u64
+    let mut_h = hash_map_palette(2i32, dups)
+    match Palette.id_for(mut mut_h, 7i32, global) {
+        .Id { id } => assert id == 2i32,
+        .Resize { .. } => assert false,
+    }
+    match Palette.id_for(mut mut_h, 9i32, global) {
+        .Id { id } => assert id == 3i32,
+        .Resize { .. } => assert false,
+    }
+    match Palette.id_for(mut mut_h, 10i32, global) {
+        .Id { .. } => assert false,
+        .Resize { bits, .. } => assert bits == 3i32,
+    }
+    assert Palette.maybe_has(mut_h, is_seven, global)?
+
+    // GlobalPalette reads ids from the registry and never resizes
+    let mut_g = global_palette<i32>()
+    assert Palette.size(mut_g, global) == 32u64
+    match Palette.id_for(mut mut_g, 17i32, global) {
+        .Id { id } => assert id == 17i32,
+        .Resize { .. } => assert false,
+    }
+    assert Palette.value_for(mut_g, 17i32, global)? == 17i32
+    match try Palette.value_for(mut_g, 32i32, global) {
+        .Err(e) => assert e == ChunkError.MissingPaletteEntry { index: 32i32 },
+        .Ok(_) => assert false,
+    }
+    assert Palette.maybe_has(mut_g, is_negative, global)?
+
+    // typed errors
+    let two_entries = Vec.new<i32>()
+    two_entries.push(1i32)
+    two_entries.push(2i32)
+    match try single_palette(two_entries) {
+        .Err(e) => assert e == ChunkError.PaletteTooLarge { size: 2i32 },
+        .Ok(_) => assert false,
+    }
+    let three = Vec.new<i32>()
+    three.push(1i32)
+    three.push(2i32)
+    three.push(3i32)
+    match try linear_palette(1i32, three) {
+        .Err(e) => assert e == ChunkError.PaletteTooLarge { size: 3i32 },
+        .Ok(_) => assert false,
+    }
+    let uninit = single_palette(Vec.new<i32>())?
+    match try Palette.maybe_has(uninit, is_seven, global) {
+        .Err(e) => assert e == ChunkError.UninitializedPalette,
+        .Ok(_) => assert false,
+    }
+    match try Palette.value_for(single_palette(Vec.new<i32>())?, 0i32, global) {
+        .Err(e) => assert e == ChunkError.MissingPaletteEntry { index: 0i32 },
+        .Ok(_) => assert false,
+    }
+}
+
+test "paletted container starts single-valued and grows to the 4-bit linear palette" {
+    let global = registry(24i32)
+    let strategy = Strategy.create_for_block_states(24i32)
+    let c = PalettedContainer.new(7i32, strategy, global)?
+    assert PalettedContainer.bits_per_entry(c) == 0i32
+    assert PalettedContainer.get(c, 0i32, 0i32, 0i32)? == 7i32
+    assert PalettedContainer.get(c, 15i32, 15i32, 15i32)? == 7i32
+    assert PalettedContainer.get(c, 4i32, 9i32, 2i32)? == 7i32
+
+    let prev = PalettedContainer.get_and_set(mut c, 3i32, 4i32, 5i32, 9i32)?
+    assert prev == 7i32
+    // SingleValuePalette resized to the 4-bit linear configuration
+    assert PalettedContainer.bits_per_entry(c) == 4i32
+    assert PalettedContainer.get(c, 3i32, 4i32, 5i32)? == 9i32
+    assert PalettedContainer.get(c, 0i32, 0i32, 0i32)? == 7i32
+    assert PalettedContainer.get(c, 15i32, 15i32, 15i32)? == 7i32
+
+    // set returns nothing and keeps the old cells
+    PalettedContainer.set(mut c, 3i32, 4i32, 5i32, 11i32)?
+    assert PalettedContainer.get(c, 3i32, 4i32, 5i32)? == 11i32
+    let some = PalettedContainer.get_and_set(mut c, 3i32, 4i32, 5i32, 11i32)?
+    assert some == 11i32
+
+    // distinct ids counted in first-seen order: 7 owns the untouched cells,
+    // 11 owns the one cell written last (9 no longer occurs)
+    let counts = PalettedContainer.count(c)?
+    assert counts.len() == 2u64
+    let first = counts.get_cloned(0u64).unwrap_or(PaletteCount { value: -1i32, count: 0i32 })
+    assert first.value == 7i32 && first.count == 4095i32
+    let second = counts.get_cloned(1u64).unwrap_or(PaletteCount { value: -1i32, count: 0i32 })
+    assert second.value == 11i32 && second.count == 1i32
+    assert PalettedContainer.get_all(c)?.len() == 2u64
+    // forEachInPalette walks every palette entry, including the unused id 1 (9)
+    assert PalettedContainer.for_each_in_palette(c)?.len() == 3u64
+}
+
+test "filling more than 16 values moves the container to the hash map palette" {
+    let global = registry(64i32)
+    let strategy = Strategy.create_for_block_states(64i32)
+    let c = PalettedContainer.new(0i32, strategy, global)?
+    // distinct values 1..=31 in the first cells; 16 triggers the 5-bit map
+    let v: i32 = 1i32
+    while v <= 31i32 {
+        let cell = v - 1i32
+        let x = cell & 15i32
+        let y = (cell >> 4) & 15i32
+        PalettedContainer.set(mut c, x, y, 0i32, v)?
+        if v < 16i32 {
+            // 0 plus 1..=v is at most 16 distinct values: fits the 4-bit linear palette
+            assert PalettedContainer.bits_per_entry(c) == 4i32
+        } else if v == 16i32 {
+            // 17 distinct values (0..=16): resize to the 5-bit hash map
+            assert PalettedContainer.bits_per_entry(c) == 5i32
+        }
+        v += 1i32
+    }
+    assert PalettedContainer.bits_per_entry(c) == 5i32
+    let i: i32 = 0i32
+    while i < 31i32 {
+        let x = i & 15i32
+        let y = (i >> 4) & 15i32
+        assert PalettedContainer.get(c, x, y, 0i32)? == i + 1i32
+        i += 1i32
+    }
+    assert PalettedContainer.get(c, 15i32, 15i32, 15i32)? == 0i32
+    let counts = PalettedContainer.count(c)?
+    let total = 0i32
+    let k: u64 = 0u64
+    while k < counts.len() {
+        total = total + counts.get_cloned(k).unwrap_or(PaletteCount { value: -1i32, count: 0i32 }).count
+        k += 1u64
+    }
+    assert total == 4096i32
+    assert counts.len() == 32u64
+    assert PalettedContainer.maybe_has(c, is_seven)?
+    assert !PalettedContainer.maybe_has(c, is_negative)?
+}
+
+test "more than 256 distinct values fall back to the global palette" {
+    let global = registry(300i32)
+    let strategy = Strategy.create_for_block_states(300i32)
+    // ceillog2(300) = 9 global bits; 257 distinct values overflow 8-bit maps
+    assert strategy.global_bits == 9i32
+    let c = PalettedContainer.new(0i32, strategy, global)?
+    let v: i32 = 1i32
+    while v <= 260i32 {
+        let cell = v - 1i32
+        let x = cell & 15i32
+        let y = (cell >> 4) & 15i32
+        let z = (cell >> 8) & 15i32
+        PalettedContainer.set(mut c, x, y, z, v)?
+        v += 1i32
+    }
+    assert PalettedContainer.bits_per_entry(c) == 9i32
+    assert PalettedContainer.get(c, 0i32, 0i32, 0i32)? == 1i32
+    assert PalettedContainer.get(c, 3i32, 0i32, 1i32)? == 260i32
+    assert PalettedContainer.get(c, 15i32, 15i32, 15i32)? == 0i32
+    // global palette maybeHas is true without consulting the registry
+    assert PalettedContainer.maybe_has(c, is_negative)?
+    let entries = PalettedContainer.for_each_in_palette(c)?
+    assert entries.len() == 261u64
+}
+
+test "fill, initializer, copy and recreate" {
+    let global = registry(16i32)
+    let strategy = Strategy.create_for_noise_biomes(16i32)
+    let c = PalettedContainer.new(0i32, strategy, global)?
+    // 4x4x4 section filled with 5
+    PalettedContainer.fill_unchecked(mut c, 0i32, 0i32, 0i32, 3i32, 3i32, 3i32, 5i32)?
+    assert PalettedContainer.get(c, 0i32, 0i32, 0i32)? == 5i32
+    assert PalettedContainer.get(c, 3i32, 3i32, 3i32)? == 5i32
+    // noise biomes: 1-entry palette still counts 64 cells
+    let counts = PalettedContainer.count(c)?
+    assert counts.len() == 1u64
+    assert counts.get_cloned(0u64).unwrap_or(PaletteCount { value: -1i32, count: 0i32 }).count == 64i32
+    let prev = PalettedContainer.get_and_set(mut c, 1i32, 1i32, 1i32, 2i32)?
+    assert prev == 5i32
+    // linear palette grew from 1 bit (2 entries) to 2 bits
+    assert PalettedContainer.bits_per_entry(c) == 2i32
+    let both = PalettedContainer.count(c)?
+    assert both.len() == 2u64
+    let copy = PalettedContainer.to_copy(c)
+    PalettedContainer.set(mut copy, 1i32, 1i32, 1i32, 5i32)?
+    assert PalettedContainer.get(c, 1i32, 1i32, 1i32)? == 2i32
+    assert PalettedContainer.get(copy, 1i32, 1i32, 1i32)? == 5i32
+    // recreate: fresh container holding valueFor(0) only
+    let fresh = PalettedContainer.recreate(c)?
+    assert PalettedContainer.bits_per_entry(fresh) == 0i32
+    assert PalettedContainer.get(fresh, 0i32, 0i32, 0i32)? == 5i32
+    assert PalettedContainer.get(fresh, 1i32, 1i32, 1i32)? == 5i32
+    let with_bits = PalettedContainer.recreate_with(c, 9i32, 3i32)?
+    assert PalettedContainer.bits_per_entry(with_bits) == 3i32
+    assert PalettedContainer.get(with_bits, 0i32, 0i32, 0i32)? == 9i32
+
+    // from_initializer walks x, y, z with the 4-per-axis grid
+    let init = PalettedContainer.from_initializer(strategy, registry(16i32), |x, y, z| (x + y * 4i32 + z * 16i32) % 16i32)?
+    assert PalettedContainer.get(init, 0i32, 0i32, 0i32)? == 0i32
+    assert PalettedContainer.get(init, 3i32, 2i32, 1i32)? == (3i32 + 8i32 + 16i32) % 16i32
+    assert PalettedContainer.get(init, 3i32, 3i32, 3i32)? == (3i32 + 12i32 + 48i32) % 16i32
+    // 16 distinct values overflow the 3-bit linear palette into global (4 bits)
+    assert PalettedContainer.bits_per_entry(init) == 4i32
+    let all = PalettedContainer.get_all(init)?
+    assert all.len() == 16u64
+}
+
+test "unchecked variants carry the same operations" {
+    let global = registry(16i32)
+    let strategy = Strategy.create_for_block_states(16i32)
+    let c = PalettedContainer.new(0i32, strategy, global)?
+    PalettedContainer.set_unchecked(mut c, 2i32, 3i32, 4i32, 9i32)?
+    assert PalettedContainer.get(c, 2i32, 3i32, 4i32)? == 9i32
+    let old = PalettedContainer.get_and_set_unchecked(mut c, 2i32, 3i32, 4i32, 10i32)?
+    assert old == 9i32
+    assert PalettedContainer.get(c, 2i32, 3i32, 4i32)? == 10i32
+}

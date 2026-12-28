@@ -53,3 +53,14 @@ are the primitives every other module builds on; tests run standalone.
 - `unit.blood` ports `net.minecraft.util.Unit`: a field-less struct singleton
   (`UNIT`) with the zero-byte stream codec and the empty-compound NBT form
   (`Unit.to_tag`/`from_tag`) the data-component layer uses.
+
+- `bit_storage.blood` ports `ZeroBitStorage` + `SimpleBitStorage` as one
+  `BitStorage` enum (the `Zero`/`Simple` variants carry the fields of their
+  Java subclasses). The MAGIC reciprocal table that maps a cell index to its
+  long is replaced by `index / values_per_long`; `getAll(IntConsumer)` becomes
+  the returned Vec from `unpack`; `copy` is named `to_copy`. `from_values`
+  masks entries to the bit width exactly as Java does, while
+  `set`/`get_and_set`/`fill` reject out-of-range values with
+  `BitStorageError`. Blood has no bitwise NOT and shifts of 64+ trap, so a
+  bit-field update clears the old field by XOR-ing it with itself before
+  OR-ing the new value. Tests: `bit_storage_tests.blood`.

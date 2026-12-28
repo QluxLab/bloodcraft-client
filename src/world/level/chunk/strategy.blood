@@ -1,0 +1,146 @@
+namespace minecraft.world.level.chunk
+
+// Port of net.minecraft.world.level.chunk.Strategy and Configuration.
+//
+// Strategy keeps the bit width of a section axis and the registry-derived bit
+// count of the global palette; the three Java subclasses (block states, noise
+// biomes, biomes) become StrategyKind. Configuration is the tagged enum
+// Global{bits_in_memory, bits_in_storage} / Simple{kind, bits} matching the
+// two Java records.
+//
+// Deviations:
+// - Java's Strategy holds the IdMap<T> and a GlobalPalette instance; the port
+//   passes the IdMapper<T> registry to the container and palette functions
+//   that need it, and creates global palettes on demand.
+// - minimumBitsRequiredForDistinctValues is Mth.ceillog2 in both.
+
+@derive(Copy, Eq, Show)
+pub enum StrategyKind {
+    BlockStates,
+    NoiseBiomes,
+    Biomes,
+}
+
+@derive(Copy, Eq)
+pub struct Strategy {
+    pub kind: StrategyKind,
+    pub global_bits: i32,
+}
+
+pub fn Strategy.create_for_block_states(registry_size: i32) -> Strategy {
+    Strategy { kind: .BlockStates, global_bits: minecraft.util.Mth.ceillog2(registry_size) }
+}
+
+pub fn Strategy.create_for_noise_biomes(registry_size: i32) -> Strategy {
+    Strategy { kind: .NoiseBiomes, global_bits: minecraft.util.Mth.ceillog2(registry_size) }
+}
+
+pub fn Strategy.create_for_biomes(registry_size: i32) -> Strategy {
+    Strategy { kind: .Biomes, global_bits: minecraft.util.Mth.ceillog2(registry_size) }
+}
+
+pub fn Strategy.bits_per_axis(s: Strategy) -> i32 {
+    match s.kind {
+        .BlockStates => 4i32,
+        .NoiseBiomes => 2i32,
+        .Biomes => 4i32,
+    }
+}
+
+pub fn Strategy.count_per_axis(s: Strategy) -> i32 {
+    1i32 << Strategy.bits_per_axis(s)
+}
+
+pub fn Strategy.entry_count(s: Strategy) -> i32 {
+    1i32 << (Strategy.bits_per_axis(s) * 3i32)
+}
+
+// getIndex(x, y, z) = (y << bitsPerAxis | z) << bitsPerAxis | x
+pub fn Strategy.get_index(s: Strategy, x: i32, y: i32, z: i32) -> i32 {
+    let b = Strategy.bits_per_axis(s).to_u64()
+    (((y.to_u64() << b) | z.to_u64()) << b | x.to_u64()).to_i32()
+}
+
+@derive(Copy, Eq)
+pub enum Configuration {
+    Global { bits_in_memory: i32, bits_in_storage: i32 },
+    Simple { kind: PaletteKind, bits: i32 },
+}
+
+pub fn Configuration.bits_in_memory(c: Configuration) -> i32 {
+    match c {
+        .Global { bits_in_memory, .. } => bits_in_memory,
+        .Simple { bits, .. } => bits,
+    }
+}
+
+pub fn Configuration.bits_in_storage(c: Configuration) -> i32 {
+    match c {
+        .Global { bits_in_storage, .. } => bits_in_storage,
+        .Simple { bits, .. } => bits,
+    }
+}
+
+pub fn Configuration.always_repack(c: Configuration) -> bool {
+    match c {
+        .Global { .. } => true,
+        .Simple { .. } => false,
+    }
+}
+
+// getConfigurationForBitCount(entryBits)
+pub fn Strategy.configuration_for_bit_count(s: Strategy, entry_bits: i32) -> Configuration {
+    match s.kind {
+        .BlockStates => match entry_bits {
+            0 => Configuration.Simple { kind: .Single, bits: 0i32 },
+            1 => Configuration.Simple { kind: .Linear, bits: 4i32 },
+            2 => Configuration.Simple { kind: .Linear, bits: 4i32 },
+            3 => Configuration.Simple { kind: .Linear, bits: 4i32 },
+            4 => Configuration.Simple { kind: .Linear, bits: 4i32 },
+            5 => Configuration.Simple { kind: .HashMap, bits: 5i32 },
+            6 => Configuration.Simple { kind: .HashMap, bits: 6i32 },
+            7 => Configuration.Simple { kind: .HashMap, bits: 7i32 },
+            8 => Configuration.Simple { kind: .HashMap, bits: 8i32 },
+            _ => Configuration.Global { bits_in_memory: s.global_bits, bits_in_storage: entry_bits },
+        },
+        .NoiseBiomes => match entry_bits {
+            0 => Configuration.Simple { kind: .Single, bits: 0i32 },
+            1 => Configuration.Simple { kind: .Linear, bits: 1i32 },
+            2 => Configuration.Simple { kind: .Linear, bits: 2i32 },
+            3 => Configuration.Simple { kind: .Linear, bits: 3i32 },
+            _ => Configuration.Global { bits_in_memory: s.global_bits, bits_in_storage: entry_bits },
+        },
+        .Biomes => match entry_bits {
+            0 => Configuration.Simple { kind: .Single, bits: 0i32 },
+            1 => Configuration.Simple { kind: .Linear, bits: 1i32 },
+            2 => Configuration.Simple { kind: .Linear, bits: 2i32 },
+            3 => Configuration.Simple { kind: .Linear, bits: 3i32 },
+            4 => Configuration.Simple { kind: .Linear, bits: 4i32 },
+            5 => Configuration.Simple { kind: .HashMap, bits: 5i32 },
+            6 => Configuration.Simple { kind: .HashMap, bits: 6i32 },
+            7 => Configuration.Simple { kind: .HashMap, bits: 7i32 },
+            8 => Configuration.Simple { kind: .HashMap, bits: 8i32 },
+            _ => Configuration.Global { bits_in_memory: s.global_bits, bits_in_storage: entry_bits },
+        },
+    }
+}
+
+// getConfigurationForPaletteSize(paletteSize)
+pub fn Strategy.configuration_for_palette_size(s: Strategy, palette_size: i32) -> Configuration {
+    Strategy.configuration_for_bit_count(s, minecraft.util.Mth.ceillog2(palette_size))
+}
+
+// Configuration.createPalette(strategy, paletteEntries): the global
+// configuration yields the registry-backed palette; simple ones build their
+// kind with the configured bits.
+pub fn Configuration.create_palette<T: std.Eq + std.Hash + std.Clone>(c: Configuration, entries: Vec<T>) -> Palette<T> fails { ChunkError } {
+    match c {
+        .Global { .. } => global_palette<T>(),
+        .Simple { kind, bits } => match kind {
+            .Single => single_palette<T>(entries)?,
+            .Linear => linear_palette<T>(bits, entries)?,
+            .HashMap => hash_map_palette<T>(bits, entries),
+            .Global => global_palette<T>(),
+        },
+    }
+}
