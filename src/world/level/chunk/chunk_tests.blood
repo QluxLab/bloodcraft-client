@@ -1,0 +1,111 @@
+namespace minecraft.world.level.chunk
+
+// Java reference: net.minecraft.world.level.ChunkPos (record), DataLayer.
+// Hash goldens computed from Java's formula: hash(0,0)=1455762653,
+// hash(1,2)=1458653700, hash(-5,17)=1472671579 (int wrapping).
+
+test "chunk pos packs and unpacks through the long key" {
+    let a = ChunkPos.pack(-1i32, 5i32)
+    assert a == 25769803775i64
+    let p = ChunkPos.unpack(a)
+    assert p.x == -1i32 && p.z == 5i32
+    assert ChunkPos.get_x(a) == -1i32
+    assert ChunkPos.get_z(a) == 5i32
+    assert ChunkPos.pack_self(p) == a
+    assert ChunkPos.pack(0i32, 0i32) == 0i64
+    assert ChunkPos.pack_self(ChunkPos.zero()) == 0i64
+    assert ChunkPos.invalid_chunk_pos() == 8053347149716602i64
+    assert ChunkPos.unpack(ChunkPos.invalid_chunk_pos()).x == 1875066i32
+}
+
+test "chunk pos block and region coordinates" {
+    let p = ChunkPos.containing(31i32, -1i32)
+    assert p.x == 1i32 && p.z == -1i32
+    assert ChunkPos.min_block_x(p) == 16i32
+    assert ChunkPos.max_block_x(p) == 31i32
+    assert ChunkPos.min_block_z(p) == -16i32
+    assert ChunkPos.max_block_z(p) == -1i32
+    assert ChunkPos.middle_block_x(p) == 24i32
+    assert ChunkPos.middle_block_z(p) == -8i32
+    assert ChunkPos.block_x(p, 3i32) == 19i32
+    assert ChunkPos.contains(p, 16i32, -16i32)
+    assert ChunkPos.contains(p, 31i32, -1i32)
+    assert !ChunkPos.contains(p, 15i32, 0i32)
+    assert !ChunkPos.contains(p, 16i32, 0i32)
+    // regions are 32 chunks wide
+    let r = ChunkPos.min_from_region(-2i32, 3i32)
+    assert r.x == -64i32 && r.z == 96i32
+    let q = ChunkPos.max_from_region(-2i32, 3i32)
+    assert q.x == -33i32 && q.z == 127i32
+    assert ChunkPos.region_x(q) == -2i32
+    assert ChunkPos.region_z(q) == 3i32
+    assert ChunkPos.region_local_x(q) == 31i32
+    assert ChunkPos.region_local_z(q) == 31i32
+    assert ChunkPos.region_x_of(ChunkPos.pack(-33i32, 127i32)) == -2i32
+    assert ChunkPos.region_z_of(ChunkPos.pack(-33i32, 127i32)) == 3i32
+}
+
+test "chunk pos hash, distances and string form" {
+    assert ChunkPos.hash(0i32, 0i32) == 1455762653i32
+    assert ChunkPos.hash(1i32, 2i32) == 1458653700i32
+    assert ChunkPos.hash(-5i32, 17i32) == 1472671579i32
+    assert ChunkPos.hash_code(ChunkPos { x: 1i32, z: 2i32 }) == 1458653700i32
+    let a = ChunkPos { x: 0i32, z: 0i32 }
+    let b = ChunkPos { x: 3i32, z: -4i32 }
+    assert ChunkPos.chessboard_distance_to(a, b) == 4i32
+    assert ChunkPos.chessboard_distance(a, -3i32, 4i32) == 4i32
+    assert ChunkPos.distance_squared_to(a, b) == 25i32
+    assert ChunkPos.distance_squared(b, 0i32, 0i32) == 25i32
+    assert ChunkPos.to_string(b) == "[3, -4]"
+}
+
+test "data layer nibbles pack low first and fill lazily" {
+    let layer = DataLayer.new()
+    assert DataLayer.is_empty(layer)
+    assert DataLayer.is_definitely_homogenous(layer)
+    assert DataLayer.is_definitely_filled_with(layer, 0i32)
+    assert DataLayer.get(layer, 0i32, 0i32, 0i32) == 0i32
+
+    // (0,0,0) and (1,0,0) share byte 0: nibble 0 and nibble 1
+    DataLayer.set(mut layer, 0i32, 0i32, 0i32, 3i32)
+    DataLayer.set(mut layer, 1i32, 0i32, 0i32, 9i32)
+    assert DataLayer.get(layer, 0i32, 0i32, 0i32) == 3i32
+    assert DataLayer.get(layer, 1i32, 0i32, 0i32) == 9i32
+    assert !DataLayer.is_definitely_homogenous(layer)
+    assert !DataLayer.is_empty(layer)
+    assert !DataLayer.is_definitely_filled_with(layer, 0i32)
+    // index = y << 8 | z << 4 | x
+    assert DataLayer.get(layer, 15i32, 15i32, 15i32) == 0i32
+    DataLayer.set(mut layer, 15i32, 15i32, 15i32, 15i32)
+    assert DataLayer.get(layer, 15i32, 15i32, 15i32) == 15i32
+    let data = DataLayer.get_data(mut layer)
+    assert data.len() == 2048u64
+    assert data.get_cloned(0u64) == .Some(0x93u8)
+    assert data.get_cloned(2047u64) == .Some(0xF0u8)
+
+    DataLayer.fill(mut layer, 7i32)
+    assert DataLayer.is_definitely_homogenous(layer)
+    assert DataLayer.is_definitely_filled_with(layer, 7i32)
+    assert !DataLayer.is_empty(layer)
+    assert DataLayer.get(layer, 4i32, 5i32, 6i32) == 7i32
+    let materialized = DataLayer.get_data(mut layer)
+    assert materialized.get_cloned(100u64) == .Some(0x77u8)
+}
+
+test "data layer rejects wrong byte lengths and copies independently" {
+    let bad = Vec.filled<u8>(10u64, 0u8)
+    match try DataLayer.from_data(bad) {
+        .Err(e) => assert e == ChunkError.InvalidDataLayerLength { got: 10i32 },
+        .Ok(_) => assert false,
+    }
+    let full = Vec.filled<u8>(2048u64, 0x11u8)
+    let layer = DataLayer.from_data(full)?
+    assert DataLayer.get(layer, 0i32, 0i32, 0i32) == 1i32
+    let copy = DataLayer.to_copy(layer)
+    DataLayer.set(mut copy, 0i32, 0i32, 0i32, 2i32)
+    assert DataLayer.get(layer, 0i32, 0i32, 0i32) == 1i32
+    assert DataLayer.get(copy, 0i32, 0i32, 0i32) == 2i32
+    let lazy = DataLayer.new_with_default(5i32)
+    let lazy_copy = DataLayer.to_copy(lazy)
+    assert DataLayer.is_definitely_filled_with(lazy_copy, 5i32)
+}

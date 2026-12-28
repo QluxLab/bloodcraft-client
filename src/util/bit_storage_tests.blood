@@ -1,0 +1,138 @@
+namespace minecraft.util
+
+// Java reference: net.minecraft.util.ZeroBitStorage, SimpleBitStorage.
+// Like Java, from_values masks every input value to the bit width, while
+// set/get_and_set/fill validate that the value fits (Validate.inclusiveBetween).
+
+priv fn filled5() -> Vec<i32> {
+    let v = Vec.new<i32>()
+    let i: i32 = 0i32
+    while i < 13i32 {
+        v.push(i * 2i32)
+        i += 1i32
+    }
+    v
+}
+
+test "zero bit storage always reads zero and packs nothing" {
+    let b = BitStorage.zero(16i32)
+    assert BitStorage.bits(b) == 0i32
+    assert BitStorage.size(b) == 16i32
+    assert BitStorage.raw(b).len() == 0u64
+    assert BitStorage.get(b, 0i32)? == 0i32
+    assert BitStorage.get(b, 15i32)? == 0i32
+    assert BitStorage.get_and_set(mut b, 3i32, 0i32)? == 0i32
+    assert BitStorage.unpack(b).len() == 16u64
+    assert BitStorage.unpack(b).get_cloned(12u64) == .Some(0i32)
+    // fill(0) is a no-op, any other value is rejected
+    let z = BitStorage.zero(4i32)
+    BitStorage.fill(mut z, 0i32)?
+    match try BitStorage.fill(mut z, 1i32) {
+        .Err(e) => assert e == BitStorageError.ValueOutOfRange { value: 1i32, bits: 0i32 },
+        .Ok(_) => assert false,
+    }
+}
+
+test "simple bit storage packs 5-bit values across cell boundaries" {
+    let b = BitStorage.new(5i32, 13i32)?
+    // valuesPerLong = 12, so 13 values occupy 2 cells
+    assert BitStorage.raw(b).len() == 2u64
+    let i: i32 = 0i32
+    while i < 13i32 {
+        BitStorage.set(mut b, i, i * 2i32)?
+        i += 1i32
+    }
+    assert BitStorage.get(b, 0i32)? == 0i32
+    assert BitStorage.get(b, 11i32)? == 22i32
+    assert BitStorage.get(b, 12i32)? == 24i32
+    assert BitStorage.unpack(b) == filled5()
+    assert BitStorage.get_and_set(mut b, 12i32, 7i32)? == 24i32
+    assert BitStorage.get(b, 12i32)? == 7i32
+    BitStorage.fill(mut b, 21i32)?
+    assert BitStorage.get(b, 5i32)? == 21i32
+    assert BitStorage.get(b, 12i32)? == 21i32
+    let all = BitStorage.unpack(b)
+    assert all.len() == 13u64
+    assert all.get_cloned(12u64) == .Some(21i32)
+}
+
+test "from_values masks to the bit width and unpack round-trips" {
+    let values = filled5()
+    let b = BitStorage.from_values(5i32, 13i32, values)?
+    assert BitStorage.get(b, 0i32)? == 0i32
+    assert BitStorage.get(b, 4i32)? == 8i32
+    assert BitStorage.get(b, 8i32)? == 16i32
+    assert BitStorage.get(b, 12i32)? == 24i32
+    assert BitStorage.unpack(b) == filled5()
+
+    // 36 & 31 == 4: Java masks packed values
+    let overflow = Vec.new<i32>()
+    overflow.push(36i32)
+    let masked = BitStorage.from_values(5i32, 1i32, overflow)?
+    assert BitStorage.get(masked, 0i32)? == 4i32
+
+    // 4-bit values fill whole cells: 16 values in one long
+    let four = Vec.new<i32>()
+    let i: i32 = 0i32
+    while i < 16i32 {
+        four.push(i)
+        i += 1i32
+    }
+    let p = BitStorage.from_values(4i32, 16i32, four)?
+    assert BitStorage.raw(p).len() == 1u64
+    assert BitStorage.raw(p).get_cloned(0u64) == .Some(0xFEDCBA9876543210u64)
+    assert BitStorage.unpack(p) == four
+    // raw round-trip through from_raw
+    let q = BitStorage.from_raw(4i32, 16i32, BitStorage.raw(p))?
+    assert BitStorage.unpack(q) == four
+}
+
+test "bit storage validates bits, lengths, indexes and values" {
+    match try BitStorage.new(0i32, 4i32) {
+        .Err(e) => assert e == BitStorageError.InvalidBits { bits: 0i32 },
+        .Ok(_) => assert false,
+    }
+    match try BitStorage.new(33i32, 4i32) {
+        .Err(e) => assert e == BitStorageError.InvalidBits { bits: 33i32 },
+        .Ok(_) => assert false,
+    }
+    let short = Vec.new<u64>()
+    short.push(0u64)
+    match try BitStorage.from_raw(4i32, 64i32, short) {
+        .Err(e) => assert e == BitStorageError.InvalidLength { got: 1i32, expected: 4i32 },
+        .Ok(_) => assert false,
+    }
+    let b = BitStorage.new(2i32, 8i32)?
+    match try BitStorage.get(b, 8i32) {
+        .Err(e) => assert e == BitStorageError.IndexOutOfRange { index: 8i32, size: 8i32 },
+        .Ok(_) => assert false,
+    }
+    match try BitStorage.get(b, -1i32) {
+        .Err(e) => assert e == BitStorageError.IndexOutOfRange { index: -1i32, size: 8i32 },
+        .Ok(_) => assert false,
+    }
+    match try BitStorage.set(mut b, 0i32, 4i32) {
+        .Err(e) => assert e == BitStorageError.ValueOutOfRange { value: 4i32, bits: 2i32 },
+        .Ok(_) => assert false,
+    }
+    let z = BitStorage.zero(4i32)
+    match try BitStorage.set(mut z, 0i32, 1i32) {
+        .Err(e) => assert e == BitStorageError.ValueOutOfRange { value: 1i32, bits: 0i32 },
+        .Ok(_) => assert false,
+    }
+    match try BitStorage.get(z, 4i32) {
+        .Err(e) => assert e == BitStorageError.IndexOutOfRange { index: 4i32, size: 4i32 },
+        .Ok(_) => assert false,
+    }
+}
+
+test "storage copy is independent" {
+    let b = BitStorage.from_values(5i32, 13i32, filled5())?
+    let copy = BitStorage.to_copy(b)
+    BitStorage.set(mut copy, 0i32, 31i32)?
+    assert BitStorage.get(b, 0i32)? == 0i32
+    assert BitStorage.get(copy, 0i32)? == 31i32
+    let z = BitStorage.zero(4i32)
+    let zc = BitStorage.to_copy(z)
+    assert BitStorage.bits(zc) == 0i32 && BitStorage.size(zc) == 4i32
+}

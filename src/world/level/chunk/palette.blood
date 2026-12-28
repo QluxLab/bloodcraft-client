@@ -1,0 +1,239 @@
+namespace minecraft.world.level.chunk
+
+// Port of the palette hierarchy of net.minecraft.world.level.chunk:
+// Palette<T>, SingleValuePalette, LinearPalette, HashMapPalette and
+// GlobalPalette collapsed into one struct tagged by PaletteKind.
+//
+// Element identity follows Java's reference equality: Java palettes compare
+// palette entries by reference (SingleValuePalette `!=`, LinearPalette `==`,
+// HashMapPalette through CrudeIncrementalIntIdentityHashBiMap). The port
+// compares with the element's Eq, which is how registry values are keyed
+// everywhere else. HashMapPalette's identity hash map becomes a Vec scanned
+// linearly; GlobalPalette reads the registry (IdMap) it is handed.
+//
+// Deviations:
+// - PaletteResize<T> callbacks do not exist: id_for returns PaletteId, either
+//   the assigned id or Resize { bits, value } telling the container to grow
+//   and retry, which is what the callback did.
+// - The FriendlyByteBuf read/write/getSerializedSize and copy() (named
+//   to_copy) belong to the network layer; copy is structural.
+// - Java's IllegalStateException/MissingPaletteEntryException become
+//   ChunkError.UninitializedPalette / MissingPaletteEntry.
+
+@derive(Copy, Eq, Show)
+pub enum PaletteKind {
+    Single,
+    Linear,
+    HashMap,
+    Global,
+}
+
+@derive(Copy)
+pub enum PaletteId<T> {
+    Id { id: i32 },
+    Resize { bits: i32, value: T },
+}
+
+pub struct Palette<T: std.Eq + std.Hash + std.Clone> {
+    pub kind: PaletteKind,
+    pub bits: i32,
+    pub entries: Vec<T>,
+}
+
+// SingleValuePalette(List<T>): at most one entry.
+pub fn single_palette<T: std.Eq + std.Hash + std.Clone>(entries: Vec<T>) -> Palette<T> fails { ChunkError } {
+    if entries.len() > 1u64 { fail ChunkError.PaletteTooLarge { size: entries.len().to_i32() } }
+    Palette { kind: .Single, bits: 0i32, entries: entries.clone() }
+}
+
+// LinearPalette(int bits, List<T>): capacity 1 << bits.
+pub fn linear_palette<T: std.Eq + std.Hash + std.Clone>(bits: i32, entries: Vec<T>) -> Palette<T> fails { ChunkError } {
+    if entries.len() > (1u64 << bits.to_u64()) { fail ChunkError.PaletteTooLarge { size: entries.len().to_i32() } }
+    Palette { kind: .Linear, bits, entries: entries.clone() }
+}
+
+// HashMapPalette(int bits, List<T>): insertion order kept, duplicates dropped
+// (the identity map's add returned the existing id for a repeated value).
+pub fn hash_map_palette<T: std.Eq + std.Hash + std.Clone>(bits: i32, entries: Vec<T>) -> Palette<T> {
+    let out = Vec.new<T>()
+    let i: u64 = 0u64
+    while i < entries.len() {
+        match entries.get_cloned(i) {
+            .Some(candidate) => {
+                let dup = false
+                let j: u64 = 0u64
+                while j < out.len() && !dup {
+                    match out.get_cloned(j) {
+                        .Some(other) => if other == candidate { dup = true },
+                        .None => {}
+                    }
+                    j += 1u64
+                }
+                if !dup { out.push(candidate) }
+            }
+            .None => {}
+        }
+        i += 1u64
+    }
+    Palette { kind: .HashMap, bits, entries: out }
+}
+
+pub fn global_palette<T: std.Eq + std.Hash + std.Clone>() -> Palette<T> {
+    Palette { kind: .Global, bits: 0i32, entries: Vec.new<T>() }
+}
+
+pub fn Palette.size<T: std.Eq + std.Hash + std.Clone>(p: Palette<T>, global: minecraft.core.IdMapper<T>) -> u64 {
+    match p.kind {
+        .Global => minecraft.core.IdMapper.size(global),
+        .Single => 1u64,
+        .Linear => p.entries.len(),
+        .HashMap => p.entries.len(),
+    }
+}
+
+// idFor(value): the id of `value`, pushing it when there is room, or
+// PaletteId.Resize when the palette is full and must grow to bits + 1.
+pub fn Palette.id_for<T: std.Eq + std.Hash + std.Clone>(mut p: Palette<T>, value: T, global: minecraft.core.IdMapper<T>) -> PaletteId<T> {
+    match p.kind {
+        .Global => {
+            let id = minecraft.core.IdMapper.get_id(global, value)
+            if id == -1i32 { PaletteId.Id { id: 0i32 } } else { PaletteId.Id { id } }
+        }
+        .Single => {
+            let existing = p.entries.get_cloned(0u64)
+            match existing {
+                .Some(v) => {
+                    if v == value { PaletteId.Id { id: 0i32 } } else { PaletteId.Resize { bits: 1i32, value: value.clone() } }
+                }
+                .None => {
+                    p.entries.push(value.clone())
+                    PaletteId.Id { id: 0i32 }
+                }
+            }
+        }
+        .Linear => {
+            let found: Option<u64> = .None
+            let i: u64 = 0u64
+            while i < p.entries.len() && found.is_none() {
+                match p.entries.get_cloned(i) {
+                    .Some(candidate) => if candidate == value { found = .Some(i) },
+                    .None => {}
+                }
+                i += 1u64
+            }
+            match found {
+                .Some(idx) => PaletteId.Id { id: idx.to_i32() },
+                .None => {
+                    if p.entries.len() < (1u64 << p.bits.to_u64()) {
+                        let id = p.entries.len().to_i32()
+                        p.entries.push(value.clone())
+                        PaletteId.Id { id }
+                    } else {
+                        PaletteId.Resize { bits: p.bits + 1i32, value: value.clone() }
+                    }
+                }
+            }
+        }
+        .HashMap => {
+            let found: Option<u64> = .None
+            let i: u64 = 0u64
+            while i < p.entries.len() && found.is_none() {
+                match p.entries.get_cloned(i) {
+                    .Some(candidate) => if candidate == value { found = .Some(i) },
+                    .None => {}
+                }
+                i += 1u64
+            }
+            match found {
+                .Some(idx) => PaletteId.Id { id: idx.to_i32() },
+                .None => {
+                    // Java adds then checks `id >= 1 << bits`; the entry it
+                    // added lands in the discarded palette on overflow, so the
+                    // observable result matches checking first.
+                    if p.entries.len() >= (1u64 << p.bits.to_u64()) {
+                        PaletteId.Resize { bits: p.bits + 1i32, value: value.clone() }
+                    } else {
+                        let id = p.entries.len().to_i32()
+                        p.entries.push(value.clone())
+                        PaletteId.Id { id }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// maybeHas(predicate): any palette entry matching, or true on the global
+// palette (Java returns true without consulting the registry).
+pub fn Palette.maybe_has<T: std.Eq + std.Hash + std.Clone>(p: Palette<T>, pred: fn(T) -> bool, global: minecraft.core.IdMapper<T>) -> bool fails { ChunkError } {
+    match p.kind {
+        .Global => true,
+        .Single => {
+            match p.entries.get_cloned(0u64) {
+                .Some(v) => pred(v),
+                .None => fail ChunkError.UninitializedPalette,
+            }
+        }
+        .Linear => {
+            let i: u64 = 0u64
+            while i < p.entries.len() {
+                match p.entries.get_cloned(i) {
+                    .Some(v) => if pred(v) { return true },
+                    .None => {}
+                }
+                i += 1u64
+            }
+            false
+        }
+        .HashMap => {
+            let i: u64 = 0u64
+            while i < p.entries.len() {
+                match p.entries.get_cloned(i) {
+                    .Some(v) => if pred(v) { return true },
+                    .None => {}
+                }
+                i += 1u64
+            }
+            false
+        }
+    }
+}
+
+// valueFor(index)
+pub fn Palette.value_for<T: std.Eq + std.Hash + std.Clone>(p: Palette<T>, index: i32, global: minecraft.core.IdMapper<T>) -> T fails { ChunkError } {
+    if index < 0i32 { fail ChunkError.MissingPaletteEntry { index } }
+    match p.kind {
+        .Global => {
+            match minecraft.core.IdMapper.by_id(global, index.to_u32()) {
+                .Some(v) => v,
+                .None => fail ChunkError.MissingPaletteEntry { index },
+            }
+        }
+        .Single => {
+            if index == 0i32 {
+                match p.entries.get_cloned(0u64) {
+                    .Some(v) => v,
+                    .None => fail ChunkError.MissingPaletteEntry { index },
+                }
+            } else {
+                fail ChunkError.MissingPaletteEntry { index }
+            }
+        }
+        .Linear => {
+            match p.entries.get_cloned(index.to_u64()) {
+                .Some(v) => v,
+                .None => fail ChunkError.MissingPaletteEntry { index },
+            }
+        }
+        .HashMap => {
+            match p.entries.get_cloned(index.to_u64()) {
+                .Some(v) => v,
+                .None => fail ChunkError.MissingPaletteEntry { index },
+            }
+        }
+    }
+}
+
+pub fn Palette.to_copy<T: std.Eq + std.Hash + std.Clone>(p: Palette<T>) -> Palette<T> {
+    Palette { kind: p.kind, bits: p.bits, entries: p.entries.clone() }
+}

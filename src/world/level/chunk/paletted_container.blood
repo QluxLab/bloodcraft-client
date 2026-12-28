@@ -1,0 +1,323 @@
+namespace minecraft.world.level.chunk
+
+// Port of net.minecraft.world.level.chunk.PalettedContainer<T> over
+// BitStorage, a Palette<T>, a Configuration and a Strategy.
+//
+// A container is a 4096 (or 64/4096) entry grid of small palette ids packed
+// into a BitStorage; the palette maps ids back to elements and grows through
+// PaletteId.Resize, which the container answers by creating the next
+// configuration's data, re-encoding the old contents and retrying the lookup
+// (Java's onResize callback).
+//
+// Deviations:
+// - ThreadingDetector (acquire/release) is not ported; the unchecked variants
+//   are the same functions, kept under Java's names.
+// - Java's PalettedContainer.Data record is the ChunkData helper struct; on
+//   resize the port always builds new data instead of reusing Data when the
+//   configuration is unchanged (Java's createOrReuseData); the observable
+//   state is the same.
+// - The Codec (codecRW/codecRO), unpack/pack/PackedData, the FriendlyByteBuf
+//   read/write, getSerializedSize and maybeHas' Consumer APIs are deferred
+//   with the codec and network layers, except maybe_has which takes the
+//   predicate directly.
+// - Consumer callbacks become returned Vecs: getAll returns the distinct
+//   palette values in first-seen storage order; count returns
+//   Vec<PaletteCount<T>> (first-seen id order rather than Java's hash map
+//   order); forEachInPalette returns the palette entries (or count's values
+//   on the global palette).
+// - The port stores an IdMapper<T> registry (Java: Strategy.globalMap) so
+//   GlobalPalette can resolve ids.
+// - copy() is named to_copy.
+
+@derive(Copy)
+pub struct PaletteCount<T> {
+    pub value: T,
+    pub count: i32,
+}
+
+pub struct ChunkData<T: std.Eq + std.Hash + std.Clone> {
+    config: Configuration,
+    storage: minecraft.util.BitStorage,
+    palette: Palette<T>,
+}
+
+pub struct PalettedContainer<T: std.Eq + std.Hash + std.Clone> {
+    strategy: Strategy,
+    global: minecraft.core.IdMapper<T>,
+    config: Configuration,
+    storage: minecraft.util.BitStorage,
+    palette: Palette<T>,
+}
+
+priv fn create_data<T: std.Eq + std.Hash + std.Clone>(s: Strategy, target_bits: i32) -> ChunkData<T> fails { ChunkError, minecraft.util.BitStorageError } {
+    let cfg = Strategy.configuration_for_bit_count(s, target_bits)
+    let storage = if Configuration.bits_in_memory(cfg) == 0i32 {
+        minecraft.util.BitStorage.zero(Strategy.entry_count(s))
+    } else {
+        minecraft.util.BitStorage.new(Configuration.bits_in_memory(cfg), Strategy.entry_count(s))?
+    }
+    let palette = Configuration.create_palette<T>(cfg, Vec.new<T>())?
+    ChunkData { config: cfg, storage, palette }
+}
+
+priv fn from_bits<T: std.Eq + std.Hash + std.Clone>(strategy: Strategy, global: minecraft.core.IdMapper<T>, data_bits: i32) -> PalettedContainer<T> fails { ChunkError, minecraft.util.BitStorageError } {
+    let data: ChunkData<T> = create_data<T>(strategy, data_bits)?
+    PalettedContainer { strategy, global: global.clone(), config: data.config, storage: data.storage, palette: data.palette }
+}
+
+// PalettedContainer(T initialValue, Strategy) -- dataBits 0.
+pub fn PalettedContainer.new<T: std.Eq + std.Hash + std.Clone>(initial_value: T, strategy: Strategy, global: minecraft.core.IdMapper<T>) -> PalettedContainer<T> fails { ChunkError, minecraft.util.BitStorageError } {
+    PalettedContainer.with_bits(initial_value, strategy, global, 0i32)?
+}
+
+// PalettedContainer(T, Strategy, int dataBits) with the initial value placed
+// like Java's constructor: create data at dataBits, then palette.idFor.
+pub fn PalettedContainer.with_bits<T: std.Eq + std.Hash + std.Clone>(initial_value: T, strategy: Strategy, global: minecraft.core.IdMapper<T>, data_bits: i32) -> PalettedContainer<T> fails { ChunkError, minecraft.util.BitStorageError } {
+    let c = from_bits(strategy, global, data_bits)?
+    match Palette.id_for(mut c.palette, initial_value, c.global) {
+        .Id { .. } => {}
+        .Resize { bits, .. } => fail ChunkError.ResizeNotExpected { bits },
+    }
+    c
+}
+
+// fromInitializer(Strategy, Initializer)
+pub fn PalettedContainer.from_initializer<T: std.Eq + std.Hash + std.Clone>(strategy: Strategy, global: minecraft.core.IdMapper<T>, initializer: fn(i32, i32, i32) -> T) -> PalettedContainer<T> fails { ChunkError, minecraft.util.BitStorageError } {
+    let mut_c = from_bits(strategy, global, 0i32)?
+    let size = Strategy.count_per_axis(strategy)
+    let x: i32 = 0i32
+    while x < size {
+        let y: i32 = 0i32
+        while y < size {
+            let z: i32 = 0i32
+            while z < size {
+                PalettedContainer.set_unchecked(mut mut_c, x, y, z, initializer(x, y, z))?
+                z += 1i32
+            }
+            y += 1i32
+        }
+        x += 1i32
+    }
+    mut_c
+}
+
+// Re-encodes old data into the new palette/storage pair (Java's
+// Data.copyFrom). Palette id lookups on the fresh palette never resize: the
+// resized configuration fits every old value plus the value that triggered
+// the resize.
+priv fn copy_into<T: std.Eq + std.Hash + std.Clone>(mut new_palette: Palette<T>, mut new_storage: minecraft.util.BitStorage, old_palette: Palette<T>, old_storage: minecraft.util.BitStorage, global: minecraft.core.IdMapper<T>) -> () fails { ChunkError, minecraft.util.BitStorageError } {
+    if Palette.size(old_palette, global) == 1u64 {
+        let value = Palette.value_for(old_palette, 0i32, global)?
+        match Palette.id_for(mut new_palette, value, global) {
+            .Id { id } => minecraft.util.BitStorage.fill(mut new_storage, id)?,
+            .Resize { bits, .. } => fail ChunkError.ResizeNotExpected { bits },
+        }
+    } else {
+        let last_old = -1i32
+        let new_id = -1i32
+        let size = minecraft.util.BitStorage.size(old_storage)
+        let i: i32 = 0i32
+        while i < size {
+            let old_id = minecraft.util.BitStorage.get(old_storage, i)?
+            if old_id != last_old {
+                let value = Palette.value_for(old_palette, old_id, global)?
+                match Palette.id_for(mut new_palette, value, global) {
+                    .Id { id } => {
+                        new_id = id
+                        last_old = old_id
+                    }
+                    .Resize { bits, .. } => fail ChunkError.ResizeNotExpected { bits },
+                }
+            }
+            minecraft.util.BitStorage.set(mut new_storage, i, new_id)?
+            i += 1i32
+        }
+    }
+}
+
+// idFor(value) with the resize callback folded in: PaletteId.Resize grows the
+// data, copies the old cells and retries, like PalettedContainer.onResize
+// followed by idFor(lastAddedValue, noResizeExpected).
+priv fn next_id<T: std.Eq + std.Hash + std.Clone>(mut c: PalettedContainer<T>, value: T) -> i32 fails { ChunkError, minecraft.util.BitStorageError } {
+    let outcome = Palette.id_for(mut c.palette, value.clone(), c.global)
+    match outcome {
+        .Id { id } => id,
+        .Resize { bits, value: pending } => {
+            let old_storage = minecraft.util.BitStorage.to_copy(c.storage)
+            let old_palette = Palette.to_copy(c.palette)
+            let data: ChunkData<T> = create_data<T>(c.strategy, bits)?
+            let new_config = data.config
+            let new_storage = data.storage
+            let new_palette = data.palette
+            copy_into(mut new_palette, mut new_storage, old_palette, old_storage, c.global)?
+            c.config = new_config
+            c.storage = new_storage
+            c.palette = new_palette
+            match Palette.id_for(mut c.palette, pending, c.global) {
+                .Id { id } => id,
+                .Resize { bits: b, .. } => fail ChunkError.ResizeNotExpected { bits: b },
+            }
+        }
+    }
+}
+
+// get(x, y, z)
+pub fn PalettedContainer.get<T: std.Eq + std.Hash + std.Clone>(c: PalettedContainer<T>, x: i32, y: i32, z: i32) -> T fails { ChunkError, minecraft.util.BitStorageError } {
+    let index = Strategy.get_index(c.strategy, x, y, z)
+    let id = minecraft.util.BitStorage.get(c.storage, index)?
+    Palette.value_for(c.palette, id, c.global)?
+}
+
+// set(x, y, z, value); Java's locking wrapper is the same port function.
+pub fn PalettedContainer.set<T: std.Eq + std.Hash + std.Clone>(mut c: PalettedContainer<T>, x: i32, y: i32, z: i32, value: T) -> () fails { ChunkError, minecraft.util.BitStorageError } {
+    let index = Strategy.get_index(c.strategy, x, y, z)
+    let id = next_id(mut c, value)?
+    minecraft.util.BitStorage.set(mut c.storage, index, id)?
+}
+
+pub fn PalettedContainer.set_unchecked<T: std.Eq + std.Hash + std.Clone>(mut c: PalettedContainer<T>, x: i32, y: i32, z: i32, value: T) -> () fails { ChunkError, minecraft.util.BitStorageError } {
+    PalettedContainer.set<T>(mut c, x, y, z, value)?
+}
+
+// getAndSet(x, y, z, value): returns the previous element.
+pub fn PalettedContainer.get_and_set<T: std.Eq + std.Hash + std.Clone>(mut c: PalettedContainer<T>, x: i32, y: i32, z: i32, value: T) -> T fails { ChunkError, minecraft.util.BitStorageError } {
+    let index = Strategy.get_index(c.strategy, x, y, z)
+    let id = next_id(mut c, value)?
+    let old_id = minecraft.util.BitStorage.get_and_set(mut c.storage, index, id)?
+    Palette.value_for(c.palette, old_id, c.global)?
+}
+
+pub fn PalettedContainer.get_and_set_unchecked<T: std.Eq + std.Hash + std.Clone>(mut c: PalettedContainer<T>, x: i32, y: i32, z: i32, value: T) -> T fails { ChunkError, minecraft.util.BitStorageError } {
+    PalettedContainer.get_and_set<T>(mut c, x, y, z, value)?
+}
+
+// fillUnchecked(fromX..toZ, value): fills the inclusive box.
+pub fn PalettedContainer.fill_unchecked<T: std.Eq + std.Hash + std.Clone>(mut c: PalettedContainer<T>, from_x: i32, from_y: i32, from_z: i32, to_x: i32, to_y: i32, to_z: i32, value: T) -> () fails { ChunkError, minecraft.util.BitStorageError } {
+    let id = next_id(mut c, value)?
+    let z = from_z
+    while z <= to_z {
+        let y = from_y
+        while y <= to_y {
+            let x = from_x
+            while x <= to_x {
+                let index = Strategy.get_index(c.strategy, x, y, z)
+                minecraft.util.BitStorage.set(mut c.storage, index, id)?
+                x += 1i32
+            }
+            y += 1i32
+        }
+        z += 1i32
+    }
+}
+
+// getAll(): distinct palette values in first-seen storage order.
+pub fn PalettedContainer.get_all<T: std.Eq + std.Hash + std.Clone>(c: PalettedContainer<T>) -> Vec<T> fails { ChunkError, minecraft.util.BitStorageError } {
+    let ids = Vec.new<i32>()
+    let size = minecraft.util.BitStorage.size(c.storage)
+    let i: i32 = 0i32
+    while i < size {
+        let id = minecraft.util.BitStorage.get(c.storage, i)?
+        if !ids.contains(id) { ids.push(id) }
+        i += 1i32
+    }
+    let out = Vec.new<T>()
+    let k: u64 = 0u64
+    while k < ids.len() {
+        out.push(Palette.value_for(c.palette, ids.get_cloned(k).unwrap_or(0i32), c.global)?)
+        k += 1u64
+    }
+    out
+}
+
+// count(): per-element cell counts. A one-entry palette counts every cell at
+// once (Java's fast path); otherwise distinct ids are counted in first-seen
+// order.
+pub fn PalettedContainer.count<T: std.Eq + std.Hash + std.Clone>(c: PalettedContainer<T>) -> Vec<PaletteCount<T>> fails { ChunkError, minecraft.util.BitStorageError } {
+    let out = Vec.new<PaletteCount<T>>()
+    if Palette.size(c.palette, c.global) == 1u64 {
+        out.push(PaletteCount { value: Palette.value_for(c.palette, 0i32, c.global)?, count: minecraft.util.BitStorage.size(c.storage) })
+    } else {
+        let ids = Vec.new<i32>()
+        let counts = Vec.new<i32>()
+        let size = minecraft.util.BitStorage.size(c.storage)
+        let i: i32 = 0i32
+        while i < size {
+            let id = minecraft.util.BitStorage.get(c.storage, i)?
+            let found: Option<u64> = .None
+            let k: u64 = 0u64
+            while k < ids.len() && found.is_none() {
+                if ids.get_cloned(k).unwrap_or(-1i32) == id { found = .Some(k) }
+                k += 1u64
+            }
+            match found {
+                .Some(at) => counts[at] = counts[at] + 1i32,
+                .None => {
+                    ids.push(id)
+                    counts.push(1i32)
+                }
+            }
+            i += 1i32
+        }
+        let j: u64 = 0u64
+        while j < ids.len() {
+            out.push(PaletteCount { value: Palette.value_for(c.palette, ids.get_cloned(j).unwrap_or(0i32), c.global)?, count: counts.get_cloned(j).unwrap_or(0i32) })
+            j += 1u64
+        }
+    }
+    out
+}
+
+// maybeHas(predicate)
+pub fn PalettedContainer.maybe_has<T: std.Eq + std.Hash + std.Clone>(c: PalettedContainer<T>, pred: fn(T) -> bool) -> bool fails { ChunkError } {
+    Palette.maybe_has(c.palette, pred, c.global)?
+}
+
+// forEachInPalette(): palette entries in id order; on the global palette the
+// values that actually occur (Java iterates count()).
+pub fn PalettedContainer.for_each_in_palette<T: std.Eq + std.Hash + std.Clone>(c: PalettedContainer<T>) -> Vec<T> fails { ChunkError, minecraft.util.BitStorageError } {
+    let out = Vec.new<T>()
+    if c.palette.kind == PaletteKind.Global {
+        let counts = PalettedContainer.count(c)?
+        let i: u64 = 0u64
+        while i < counts.len() {
+            match counts.get_cloned(i) {
+                .Some(entry) => out.push(entry.value),
+                .None => {}
+            }
+            i += 1u64
+        }
+    } else {
+        let size = Palette.size(c.palette, c.global)
+        let i: u64 = 0u64
+        while i < size {
+            out.push(Palette.value_for(c.palette, i.to_i32(), c.global)?)
+            i += 1u64
+        }
+    }
+    out
+}
+
+pub fn PalettedContainer.bits_per_entry<T: std.Eq + std.Hash + std.Clone>(c: PalettedContainer<T>) -> i32 {
+    minecraft.util.BitStorage.bits(c.storage)
+}
+
+pub fn PalettedContainer.to_copy<T: std.Eq + std.Hash + std.Clone>(c: PalettedContainer<T>) -> PalettedContainer<T> {
+    PalettedContainer {
+        strategy: c.strategy,
+        global: c.global.clone(),
+        config: c.config,
+        storage: minecraft.util.BitStorage.to_copy(c.storage),
+        palette: Palette.to_copy(c.palette),
+    }
+}
+
+// recreate(): a fresh container at the same strategy holding valueFor(0).
+pub fn PalettedContainer.recreate<T: std.Eq + std.Hash + std.Clone>(c: PalettedContainer<T>) -> PalettedContainer<T> fails { ChunkError, minecraft.util.BitStorageError } {
+    let value = Palette.value_for(c.palette, 0i32, c.global)?
+    PalettedContainer.new(value, c.strategy, c.global.clone())?
+}
+
+// recreate(initialValue, dataBits)
+pub fn PalettedContainer.recreate_with<T: std.Eq + std.Hash + std.Clone>(c: PalettedContainer<T>, initial_value: T, data_bits: i32) -> PalettedContainer<T> fails { ChunkError, minecraft.util.BitStorageError } {
+    PalettedContainer.with_bits(initial_value, c.strategy, c.global.clone(), data_bits)?
+}
