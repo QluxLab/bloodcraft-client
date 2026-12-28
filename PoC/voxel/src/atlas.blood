@@ -1,0 +1,100 @@
+namespace voxel
+
+// 2x2 tile atlas (32x32 RGBA8) generated procedurally: the spike bundles no
+// asset files, so the texture path is exercised with baked-in tiles.
+
+pub const TILE: u64 = 16u64
+pub const TILES_PER_AXIS: u64 = 2u64
+pub const ATLAS_SIZE: u64 = TILE * TILES_PER_AXIS
+
+pub const TILE_GRASS_TOP: u64 = 0u64
+pub const TILE_GRASS_SIDE: u64 = 1u64
+pub const TILE_DIRT: u64 = 2u64
+pub const TILE_STONE: u64 = 3u64
+
+pub struct Atlas {
+    pub size: u64,
+    pub rgba: Vec<u8>,
+}
+
+// Deterministic speckle in 0..22 from a pixel coordinate and a tile seed.
+priv fn noise(x: u64, y: u64, seed: u64) -> u64 {
+    (x * 37u64 + y * 73u64 + seed * 101u64 + (x * y) % 13u64) % 23u64
+}
+
+priv fn shade_channel(base: u8, delta: i64) -> u8 {
+    let v = base.to_i64() + delta
+    if v < 0i64 { 0u8 } else if v > 255i64 { 255u8 } else { v.to_u8() }
+}
+
+priv fn tile_rgb(tile: u64, px: u64, py: u64) -> (u8, u8, u8) {
+    let d = (noise(px, py, tile) % 11u64).to_i64() - 5i64
+    if tile == TILE_GRASS_TOP {
+        let dg = d * 5i64
+        (shade_channel(106u8, dg), shade_channel(170u8, dg), shade_channel(64u8, dg))
+    } else if tile == TILE_GRASS_SIDE {
+        if py < 3u64 {
+            let dg = d * 4i64
+            (shade_channel(96u8, dg), shade_channel(158u8, dg), shade_channel(58u8, dg))
+        } else {
+            let dd = d * 4i64
+            (shade_channel(134u8, dd), shade_channel(96u8, dd), shade_channel(67u8, dd))
+        }
+    } else if tile == TILE_DIRT {
+        let dd = d * 4i64
+        (shade_channel(134u8, dd), shade_channel(96u8, dd), shade_channel(67u8, dd))
+    } else {
+        let ds = d * 4i64
+        (shade_channel(125u8, ds), shade_channel(125u8, ds), shade_channel(125u8, ds))
+    }
+}
+
+pub fn Atlas.new() -> Atlas {
+    let rgba = Vec.filled<u8>(ATLAS_SIZE * ATLAS_SIZE * 4u64, 255u8)
+    let at = Atlas { size: ATLAS_SIZE, rgba }
+    let tile: u64 = 0u64
+    while tile < TILES_PER_AXIS * TILES_PER_AXIS {
+        let tx = tile % TILES_PER_AXIS
+        let ty = tile / TILES_PER_AXIS
+        let py: u64 = 0u64
+        while py < TILE {
+            let px: u64 = 0u64
+            while px < TILE {
+                let (r, g, b) = tile_rgb(tile, px, py)
+                let idx = ((ty * TILE + py) * ATLAS_SIZE + (tx * TILE + px)) * 4u64
+                at.rgba[idx] = r
+                at.rgba[idx + 1u64] = g
+                at.rgba[idx + 2u64] = b
+                px += 1u64
+            }
+            py += 1u64
+        }
+        tile += 1u64
+    }
+    at
+}
+
+/// Nearest-neighbour sample; `u`/`v` run 0..1 over the whole atlas.
+pub fn Atlas.sample(at: Atlas, u: f32, v: f32) -> (u8, u8, u8) {
+    let s = at.size.to_f32()
+    let fu = std.f32.floor(u * s)
+    let fv = std.f32.floor(v * s)
+    let last = at.size - 1u64
+    let tx = if fu < 0.0 { 0u64 } else if fu > last.to_f32() { last } else { fu.to_u64() }
+    let ty = if fv < 0.0 { 0u64 } else if fv > last.to_f32() { last } else { fv.to_u64() }
+    let i = (ty * at.size + tx) * 4u64
+    (at.rgba[i], at.rgba[i + 1u64], at.rgba[i + 2u64])
+}
+
+/// UV of a tile corner (`cx`, `cy` in {0, 1}); picks the corner texel's centre
+/// so nearest sampling never bleeds into a neighbouring tile.
+pub fn tile_uv(tile: u64, cx: u64, cy: u64) -> (f32, f32) {
+    let tx = tile % TILES_PER_AXIS
+    let ty = tile / TILES_PER_AXIS
+    let fx = if cx == 0u64 { 0u64 } else { TILE - 1u64 }
+    let fy = if cy == 0u64 { 0u64 } else { TILE - 1u64 }
+    let s = ATLAS_SIZE.to_f32()
+    let u = ((tx * TILE + fx).to_f32() + 0.5) / s
+    let v = ((ty * TILE + fy).to_f32() + 0.5) / s
+    (u, v)
+}
