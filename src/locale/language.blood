@@ -39,7 +39,20 @@ pub enum LocaleError {
     // file skipped during bootstrap; the wording is unverifiable without
     // Gson, so no message is carried.
     InvalidJson,
+    // A required field is absent from the root object. Java: Codec reports
+    // "No key <name> in {...}" wrapped in an IllegalStateException by
+    // DeprecatedTranslationsInfo.loadFromJson.
+    MissingProperty { name: str },
+    // A field that must hold a JSON array holds another type. Java: Codec
+    // reports "Expected <name> to be an array".
+    ExpectedList { name: str },
+    // A field that must hold a JSON object holds another type. Java: Codec
+    // reports "Expected <name> to be a map".
+    ExpectedObject { name: str },
 }
+
+// Java's Language.DEFAULT: the locale code every client loads first.
+pub const DEFAULT_LANGUAGE_CODE: str = "en_us"
 
 pub fn Language.empty() -> Language {
     let entries = std.Map.new<str, str>()

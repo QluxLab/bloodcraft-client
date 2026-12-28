@@ -1,0 +1,147 @@
+namespace minecraft.locale
+
+// Java reference: DeprecatedTranslationsInfo (CODEC parsing, applyToMap) and
+// Language.loadDefault (parse, then apply the deprecated-key table).
+
+test "parses removed and renamed entries" {
+    let info = DeprecatedTranslationsInfo.from_json_text("{\"removed\": [\"old.a\", \"old.b\"], \"renamed\": {\"menu.old\": \"menu.new\"}}")?
+    assert info.removed.len() == 2u64
+    assert info.removed.get_cloned(0u64).unwrap_or("") == "old.a"
+    assert info.removed.get_cloned(1u64).unwrap_or("") == "old.b"
+    assert info.renamed.get_cloned("menu.old").unwrap_or("") == "menu.new"
+    assert info.renamed.len() == 1u64
+}
+
+test "empty table leaves a language unchanged" {
+    let info = DeprecatedTranslationsInfo.empty()
+    assert info.removed.is_empty()
+    assert info.renamed.is_empty()
+    let lang = Language.from_json_text_deprecated("{\"a\": \"Alpha\"}", info)?
+    assert Language.get_or_default(lang, "a", .None) == "Alpha"
+}
+
+test "apply drops removed keys and moves renamed values" {
+    let info = DeprecatedTranslationsInfo.from_json_text("{\"removed\": [\"gone\"], \"renamed\": {\"old\": \"new\", \"clash\": \"target\"}}")?
+    let lang = Language.from_json_text_deprecated("{\"gone\": \"G\", \"old\": \"O\", \"clash\": \"C\", \"target\": \"T\", \"keep\": \"K\"}", info)?
+    assert !Language.has(lang, "gone")
+    assert !Language.has(lang, "old")
+    assert Language.get_or_default(lang, "new", .None) == "O"
+    // A rename whose source exists overwrites the target key.
+    assert Language.get_or_default(lang, "target", .None) == "C"
+    assert Language.has(lang, "keep")
+    assert Language.get_or_default(lang, "clash", .None) == "clash"
+}
+
+test "rename with a missing source removes the target key" {
+    // Java: value = translations.remove(fromKey); null -> translations.remove(toKey).
+    let info = DeprecatedTranslationsInfo.from_json_text("{\"removed\": [], \"renamed\": {\"missing\": \"new\"}}")?
+    let lang = Language.from_json_text_deprecated("{\"new\": \"N\", \"other\": \"X\"}", info)?
+    assert !Language.has(lang, "new")
+    assert Language.has(lang, "other")
+    assert Language.has(lang, "missing") == false
+}
+
+test "removed runs before renamed" {
+    // A key listed in both is deleted first, so its rename finds no source and
+    // removes the target, exactly like Java's two sequential loops.
+    let info = DeprecatedTranslationsInfo.from_json_text("{\"removed\": [\"k\"], \"renamed\": {\"k\": \"n\"}}")?
+    let lang = Language.from_json_text_deprecated("{\"k\": \"V\", \"n\": \"N\"}", info)?
+    assert !Language.has(lang, "k")
+    assert !Language.has(lang, "n")
+}
+
+test "unknown fields are ignored like the record codec" {
+    let info = DeprecatedTranslationsInfo.from_json_text("{\"removed\": [], \"renamed\": {}, \"extra\": 1}")?
+    assert info.removed.is_empty()
+    assert info.renamed.is_empty()
+}
+
+test "document and field errors" {
+    let invalid = false
+    let _ = try { DeprecatedTranslationsInfo.from_json_text("{")? } catch {
+        LocaleError.InvalidJson => {
+            invalid = true
+            DeprecatedTranslationsInfo.empty()
+        }
+        _ => ?,
+    }
+    assert invalid
+
+    let not_obj = false
+    let _ = try { DeprecatedTranslationsInfo.from_json_text("[1]")? } catch {
+        LocaleError.NotAnObject => {
+            not_obj = true
+            DeprecatedTranslationsInfo.empty()
+        }
+        _ => ?,
+    }
+    assert not_obj
+
+    let missing_removed = false
+    let _ = try { DeprecatedTranslationsInfo.from_json_text("{\"renamed\": {}}")? } catch {
+        LocaleError.MissingProperty { name } => {
+            assert name == "removed"
+            missing_removed = true
+            DeprecatedTranslationsInfo.empty()
+        }
+        _ => ?,
+    }
+    assert missing_removed
+
+    let missing_renamed = false
+    let _ = try { DeprecatedTranslationsInfo.from_json_text("{\"removed\": []}")? } catch {
+        LocaleError.MissingProperty { name } => {
+            assert name == "renamed"
+            missing_renamed = true
+            DeprecatedTranslationsInfo.empty()
+        }
+        _ => ?,
+    }
+    assert missing_renamed
+
+    let removed_not_list = false
+    let _ = try { DeprecatedTranslationsInfo.from_json_text("{\"removed\": \"a\", \"renamed\": {}}")? } catch {
+        LocaleError.ExpectedList { name } => {
+            assert name == "removed"
+            removed_not_list = true
+            DeprecatedTranslationsInfo.empty()
+        }
+        _ => ?,
+    }
+    assert removed_not_list
+
+    let removed_item_type = false
+    let _ = try { DeprecatedTranslationsInfo.from_json_text("{\"removed\": [1], \"renamed\": {}}")? } catch {
+        LocaleError.ExpectedString { key, found } => {
+            assert key == "removed"
+            assert found == "NUMBER"
+            removed_item_type = true
+            DeprecatedTranslationsInfo.empty()
+        }
+        _ => ?,
+    }
+    assert removed_item_type
+
+    let renamed_not_map = false
+    let _ = try { DeprecatedTranslationsInfo.from_json_text("{\"removed\": [], \"renamed\": []}")? } catch {
+        LocaleError.ExpectedObject { name } => {
+            assert name == "renamed"
+            renamed_not_map = true
+            DeprecatedTranslationsInfo.empty()
+        }
+        _ => ?,
+    }
+    assert renamed_not_map
+
+    let renamed_value_type = false
+    let _ = try { DeprecatedTranslationsInfo.from_json_text("{\"removed\": [], \"renamed\": {\"a\": false}}")? } catch {
+        LocaleError.ExpectedString { key, found } => {
+            assert key == "a"
+            assert found == "BOOLEAN"
+            renamed_value_type = true
+            DeprecatedTranslationsInfo.empty()
+        }
+        _ => ?,
+    }
+    assert renamed_value_type
+}
