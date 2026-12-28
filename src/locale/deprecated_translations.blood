@@ -1,0 +1,157 @@
+namespace minecraft.locale
+
+// Port of net.minecraft.locale.DeprecatedTranslationsInfo: the remapping table
+// applied after a language table loads. Java's Language.loadDefault() and
+// ClientLanguage.loadFrom both call applyToMap with the table read from
+// /assets/minecraft/lang/deprecated.json: `removed` keys are dropped and every
+// `renamed` entry moves the translation from its old key to its new key.
+//
+// Deviations from Java:
+// - Java deserializes through the Codec framework (RecordCodecBuilder over
+//   JsonOps); the port parses the same JSON shape with the strict parser and
+//   reports typed LocaleError variants. Unknown fields are ignored, as the
+//   record codec does.
+// - loadFromResource / loadFromDefaultResource and the EMPTY fallback for a
+//   missing resource belong to the resource layer (classpath lookup is not
+//   ported); a caller without data uses empty().
+// - applyToMap's warning for a rename whose source key is missing is not
+//   logged (the port has no logger); the target key is still removed, which
+//   is the observable behavior.
+
+pub struct DeprecatedTranslationsInfo {
+    pub removed: Vec<str>,
+    // Java: Map<String, String> fromKey -> toKey.
+    pub renamed: std.Map<str, str>,
+}
+
+pub fn DeprecatedTranslationsInfo.empty() -> DeprecatedTranslationsInfo {
+    let removed = Vec.new<str>()
+    let renamed = std.Map.new<str, str>()
+    DeprecatedTranslationsInfo { removed, renamed }
+}
+
+// GsonHelper.getType names for the JSON shapes that can appear where a string
+// is expected; primitives that JsonValue normalizes to numbers still report
+// NUMBER, like Gson.
+priv fn json_type_name(v: minecraft.util.JsonValue) -> str {
+    match v {
+        .Null => "NULL",
+        .Bool(_) => "BOOLEAN",
+        .Int(_) => "NUMBER",
+        .Float(_) => "NUMBER",
+        .Str(_) => "STRING",
+        .Array(_) => "ARRAY",
+        .Object(_) => "OBJECT",
+    }
+}
+
+// Java's loadFromJson / CODEC: {"removed": [<string>...], "renamed": {<from>: <to>...}}.
+pub fn DeprecatedTranslationsInfo.from_json_text(text: str) -> DeprecatedTranslationsInfo fails { LocaleError } {
+    let root = match minecraft.util.JsonValue.parse_strict(text) {
+        .Some(v) => v,
+        .None => fail LocaleError.InvalidJson,
+    }
+    let pairs = match root.as_object() {
+        .Some(p) => p,
+        .None => fail LocaleError.NotAnObject,
+    }
+    let removed: Option<Vec<str>> = .None
+    let renamed: Option<std.Map<str, str>> = .None
+    let i: u64 = 0
+    while i < pairs.len() {
+        match pairs.get_cloned(i) {
+            .Some((key, value)) => {
+                if key == "removed" {
+                    match value.as_array() {
+                        .Some(items) => {
+                            let out = Vec.new<str>()
+                            let j: u64 = 0
+                            while j < items.len() {
+                                match items.get_cloned(j) {
+                                    .Some(item) => match item.as_str() {
+                                        .Some(s) => out.push(s),
+                                        .None => fail LocaleError.ExpectedString { key: "removed", found: json_type_name(item) },
+                                    }
+                                    .None => {}
+                                }
+                                j += 1
+                            }
+                            removed = .Some(out)
+                        }
+                        .None => fail LocaleError.ExpectedList { name: "removed" },
+                    }
+                } else if key == "renamed" {
+                    match value.as_object() {
+                        .Some(entries) => {
+                            let out = std.Map.new<str, str>()
+                            let j: u64 = 0
+                            while j < entries.len() {
+                                match entries.get_cloned(j) {
+                                    .Some((from_key, from_value)) => match from_value.as_str() {
+                                        .Some(to_key) => out.insert(from_key, to_key),
+                                        .None => fail LocaleError.ExpectedString { key: from_key, found: json_type_name(from_value) },
+                                    }
+                                    .None => {}
+                                }
+                                j += 1
+                            }
+                            renamed = .Some(out)
+                        }
+                        .None => fail LocaleError.ExpectedObject { name: "renamed" },
+                    }
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    let removed_list = match removed {
+        .Some(v) => v,
+        .None => fail LocaleError.MissingProperty { name: "removed" },
+    }
+    let renamed_map = match renamed {
+        .Some(m) => m,
+        .None => fail LocaleError.MissingProperty { name: "renamed" },
+    }
+    DeprecatedTranslationsInfo { removed: removed_list, renamed: renamed_map }
+}
+
+// Java's applyToMap: `removed` keys are deleted first; then each rename moves
+// the value of its source key to the target key. A missing source key drops
+// the target key instead (Java logs a warning).
+pub fn DeprecatedTranslationsInfo.apply_to_map(mut map: std.Map<str, str>, info: DeprecatedTranslationsInfo) {
+    let i: u64 = 0
+    while i < info.removed.len() {
+        match info.removed.get_cloned(i) {
+            .Some(key) => {
+                let _ = map.remove(key)
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    for (from_key, to_key) in info.renamed.entries() {
+        let found = map.remove(from_key)
+        if found.is_some() {
+            let value = found.unwrap_or("")
+            map.insert(to_key.clone(), value.clone())
+        } else {
+            let _ = map.remove(to_key)
+        }
+    }
+}
+
+// Java applies the table to the loaded translation map; the port's Language
+// owns that map, so the same pass is offered on the value struct.
+pub fn DeprecatedTranslationsInfo.apply_to_language(mut lang: Language, info: DeprecatedTranslationsInfo) {
+    DeprecatedTranslationsInfo.apply_to_map(mut lang.entries, info)
+}
+
+// Java's loadDefault() order: parse the language document, then apply the
+// deprecated-key table. The caller supplies both documents (vanilla assets
+// are not bundled).
+pub fn Language.from_json_text_deprecated(text: str, info: DeprecatedTranslationsInfo) -> Language fails { LocaleError } {
+    let out = Language.from_json_text(text)?
+    DeprecatedTranslationsInfo.apply_to_language(mut out, info)
+    out
+}

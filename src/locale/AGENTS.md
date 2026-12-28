@@ -1,8 +1,10 @@
 # locale module
 
 Port of `net.minecraft.locale`: the translation table the chat render path
-consults for translatable components. One file (`language.blood`) plus
-`language_tests.blood`; tests run standalone.
+consults for translatable components, plus the deprecated-key remapping
+applied after a language loads. `language.blood` and
+`deprecated_translations.blood` with their `*_tests.blood` siblings; tests run
+standalone.
 
 ## Rules
 
@@ -31,9 +33,19 @@ consults for translatable components. One file (`language.blood`) plus
 - `get_or_default(lang, key, default)` collapses Java's two `getOrDefault`
   overloads: `default` `.None` is the single-argument form (defaults to the
   key).
-- `DeprecatedTranslationsInfo` (deprecated-key remapping from default
-  resources) and `getVisualOrder` (visual-order text) stay deferred with the
-  rest of the resource/render stack.
+- `DeprecatedTranslationsInfo` (`deprecated_translations.blood`) ports
+  `loadFromJson` + `applyToMap`: `{"removed": [keys], "renamed": {from: to}}`,
+  parsed with the strict JSON parser (unknown fields ignored like the record
+  codec; missing/ill-typed fields surface as `LocaleError.MissingProperty`,
+  `ExpectedList`, `ExpectedObject`, `ExpectedString`). `apply_to_map` deletes
+  `removed` keys first, then moves each rename's value; a missing source
+  removes the target key (Java logs a warning; no logger here).
+  `Language.from_json_text_deprecated` mirrors `loadDefault`'s order (parse,
+  then apply). `loadFromResource`/`EMPTY` fallback stay with the resource
+  layer.
+- `DEFAULT_LANGUAGE_CODE` is Java's `Language.DEFAULT` (`en_us`).
+- `getVisualOrder` (visual-order text) and `DeprecatedTranslationsInfo`'s
+  resource lookup stay deferred with the rest of the resource/render stack.
 
 ## Verification
 
