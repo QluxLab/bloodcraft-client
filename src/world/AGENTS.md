@@ -7,10 +7,33 @@ subset needs: `Rarity`, `DyeColor` (16 variants), `SwingAnimationType` in
 `item/component/`; and `MapId` in `level/saveddata/maps/` (26.4 made it a
 bare int record). Tests run standalone in `item/component/payload_tests.blood`.
 
+The block-state foundation lives in `block/state/`: `property.blood`
+(`BooleanProperty`/`IntegerProperty`/`EnumProperty` as one `Property` enum),
+`state_definition.blood` (`StateDefinition` + builder), and
+`block_behaviour_properties.blood` (scalar half of `BlockBehaviour.Properties`);
+`level/material/push_reaction.blood` holds `PushReaction`. The component-driven
+core of `Item` is in `item/item.blood`. Tests: `block/block_state_tests.blood`
+and `item/item_core_tests.blood`.
+
 ## Rules
 
 - **Java fidelity is the contract.** Check `decompiled/net/minecraft/world/item/`
   before changing behavior.
+- Block-state layer: a `Property` value is addressed by its internal index (the
+  integer Minecraft packs into state ids); `EnumProperty` keeps only the
+  serialized value names. `StateDefinition` states are the cartesian product of
+  the properties sorted by name (first varies slowest), with local ids computed
+  from strides instead of materialized `StateHolder`s; builder validation
+  failures are typed `StateDefinitionError` values.
+- `BlockBehaviourProperties` keeps Java's defaults; fluent Java setters become
+  in-place `mut` functions (`mut p` at the call site). `mapColor`, sounds, light
+  and spawn predicates, required features, offset/instrument and rotation stay
+  deferred with the types they need.
+- `Item` carries its `DataComponentMap` directly (no registry-bound holder) and
+  `ItemProperties` accumulates the component patches a Java constructor would
+  have produced (`stacks_to`, `durability`, `rarity`, then `build`). Behaviour
+  hooks, `COMMON_ITEM_COMPONENTS` and payload components are deferred with
+  their layers.
 - StringRepresentable enums (Rarity, DyeColor, SwingAnimationType) store their
   serialized name in the NBT form (`Tag.String`) and go on the wire as a
   varint id (`ByteBufCodecs.enumCodec` semantics). `byName(name, default)`

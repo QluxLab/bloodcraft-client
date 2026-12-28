@@ -1,0 +1,175 @@
+namespace minecraft.world.block.state
+
+// Port of the scalar half of net.minecraft.world.level.block.state.
+// BlockBehaviour.Properties -- the builder every block hands to BlockBehaviour's
+// constructor.
+//
+// Kept with Java's defaults: destroyTime, explosionResistance (its setter
+// clamps to >= 0), hasCollision/canOcclude (noCollision also clears
+// canOcclude, noOcclusion clears only that), requiresCorrectToolForDrops,
+// isRandomlyTicking, friction 0.6, speedFactor 1.0, jumpFactor 1.0,
+// bounceRestitution, fallDistanceReduction, isAir, ignitedByLava, liquid,
+// forceSolidOff, forceSolidOn, pushReaction PUSH_PULL, spawnTerrainParticles,
+// replaceable, dynamicShape.
+//
+// Deviations:
+// - Java's fluent `return this` mutators become in-place `mut` functions (the
+//   MappedRegistry.register convention: call sites write `mut p`).
+// - Deferred with the layers they depend on: mapColor (MapColor),
+//   blockSoundSet (BlockSoundSets), lightEmission / isValidSpawn /
+//   isRedstoneConductor / isSuffocating / isViewBlocking / postProcess /
+//   emissiveRendering (state predicates over BlockState/Level),
+//   requiredFeatures (feature flags), offsetType / instrument (their enums and
+//   position-seed math), id / drops / descriptionId (resource keys, loot
+//   tables, Util.makeDescriptionId), ofFullCopy / ofLegacyCopy (need a
+//   BlockBehaviour instance to copy from).
+
+@derive(Copy)
+pub struct BlockBehaviourProperties {
+    pub has_collision: bool,
+    pub can_occlude: bool,
+    pub explosion_resistance: f32,
+    pub destroy_time: f32,
+    pub requires_correct_tool_for_drops: bool,
+    pub is_randomly_ticking: bool,
+    pub friction: f32,
+    pub speed_factor: f32,
+    pub jump_factor: f32,
+    pub bounce_restitution: f32,
+    pub fall_distance_reduction: f32,
+    pub is_air: bool,
+    pub ignited_by_lava: bool,
+    pub liquid: bool,
+    pub force_solid_off: bool,
+    pub force_solid_on: bool,
+    pub push_reaction: minecraft.world.level.material.PushReaction,
+    pub spawn_terrain_particles: bool,
+    pub replaceable: bool,
+    pub dynamic_shape: bool,
+}
+
+// BlockBehaviour.Properties.of()
+pub fn BlockBehaviourProperties.of() -> BlockBehaviourProperties {
+    BlockBehaviourProperties {
+        has_collision: true,
+        can_occlude: true,
+        explosion_resistance: 0.0,
+        destroy_time: 0.0,
+        requires_correct_tool_for_drops: false,
+        is_randomly_ticking: false,
+        friction: 0.6,
+        speed_factor: 1.0,
+        jump_factor: 1.0,
+        bounce_restitution: 0.0,
+        fall_distance_reduction: 0.0,
+        is_air: false,
+        ignited_by_lava: false,
+        liquid: false,
+        force_solid_off: false,
+        force_solid_on: false,
+        push_reaction: minecraft.world.level.material.PushReaction.PushPull,
+        spawn_terrain_particles: true,
+        replaceable: false,
+        dynamic_shape: false,
+    }
+}
+
+pub fn BlockBehaviourProperties.no_collision(mut p: BlockBehaviourProperties) {
+    p.has_collision = false
+    p.can_occlude = false
+}
+
+pub fn BlockBehaviourProperties.no_occlusion(mut p: BlockBehaviourProperties) {
+    p.can_occlude = false
+}
+
+pub fn BlockBehaviourProperties.friction(mut p: BlockBehaviourProperties, friction: f32) {
+    p.friction = friction
+}
+
+pub fn BlockBehaviourProperties.speed_factor(mut p: BlockBehaviourProperties, speed_factor: f32) {
+    p.speed_factor = speed_factor
+}
+
+pub fn BlockBehaviourProperties.jump_factor(mut p: BlockBehaviourProperties, jump_factor: f32) {
+    p.jump_factor = jump_factor
+}
+
+pub fn BlockBehaviourProperties.bounce_restitution(mut p: BlockBehaviourProperties, bounce_restitution: f32) {
+    p.bounce_restitution = bounce_restitution
+}
+
+pub fn BlockBehaviourProperties.fall_distance_reduction(mut p: BlockBehaviourProperties, fall_distance_reduction: f32) {
+    p.fall_distance_reduction = fall_distance_reduction
+}
+
+// strength(destroyTime, explosionResistance)
+pub fn BlockBehaviourProperties.strength(mut p: BlockBehaviourProperties, destroy_time: f32, explosion_resistance: f32) {
+    p.destroy_time = destroy_time
+    p.explosion_resistance = std.f32.max(0.0, explosion_resistance)
+}
+
+// strength(destroyTime): strength(destroyTime, destroyTime)
+pub fn BlockBehaviourProperties.strength_of(mut p: BlockBehaviourProperties, destroy_time: f32) {
+    p.destroy_time = destroy_time
+    p.explosion_resistance = std.f32.max(0.0, destroy_time)
+}
+
+// instabreak(): strength(0.0F)
+pub fn BlockBehaviourProperties.instabreak(mut p: BlockBehaviourProperties) {
+    p.destroy_time = 0.0
+    p.explosion_resistance = 0.0
+}
+
+pub fn BlockBehaviourProperties.destroy_time(mut p: BlockBehaviourProperties, destroy_time: f32) {
+    p.destroy_time = destroy_time
+}
+
+// explosionResistance(x): Math.max(0.0F, x)
+pub fn BlockBehaviourProperties.explosion_resistance(mut p: BlockBehaviourProperties, explosion_resistance: f32) {
+    p.explosion_resistance = std.f32.max(0.0, explosion_resistance)
+}
+
+pub fn BlockBehaviourProperties.random_ticks(mut p: BlockBehaviourProperties) {
+    p.is_randomly_ticking = true
+}
+
+pub fn BlockBehaviourProperties.dynamic_shape(mut p: BlockBehaviourProperties) {
+    p.dynamic_shape = true
+}
+
+pub fn BlockBehaviourProperties.ignited_by_lava(mut p: BlockBehaviourProperties) {
+    p.ignited_by_lava = true
+}
+
+pub fn BlockBehaviourProperties.liquid(mut p: BlockBehaviourProperties) {
+    p.liquid = true
+}
+
+pub fn BlockBehaviourProperties.force_solid_on(mut p: BlockBehaviourProperties) {
+    p.force_solid_on = true
+}
+
+pub fn BlockBehaviourProperties.force_solid_off(mut p: BlockBehaviourProperties) {
+    p.force_solid_off = true
+}
+
+pub fn BlockBehaviourProperties.push_reaction(mut p: BlockBehaviourProperties, push_reaction: minecraft.world.level.material.PushReaction) {
+    p.push_reaction = push_reaction
+}
+
+pub fn BlockBehaviourProperties.air(mut p: BlockBehaviourProperties) {
+    p.is_air = true
+}
+
+pub fn BlockBehaviourProperties.requires_correct_tool_for_drops(mut p: BlockBehaviourProperties) {
+    p.requires_correct_tool_for_drops = true
+}
+
+pub fn BlockBehaviourProperties.no_terrain_particles(mut p: BlockBehaviourProperties) {
+    p.spawn_terrain_particles = false
+}
+
+pub fn BlockBehaviourProperties.replaceable(mut p: BlockBehaviourProperties) {
+    p.replaceable = true
+}

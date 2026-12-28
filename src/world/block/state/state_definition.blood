@@ -1,0 +1,236 @@
+namespace minecraft.world.block.state
+
+// Port of net.minecraft.world.level.block.state.StateDefinition and its
+// Builder.
+//
+// A definition's states are the cartesian product of its properties' value
+// lists in the order Guava's Lists.cartesianProduct emits them, over the
+// property map sorted by name (Java's ImmutableSortedMap): the first property
+// in name order varies slowest, the last varies fastest. A state's local id is
+// its index in that product; the Block layer assigns the global block state
+// id when states are registered. Ids are computed from row-major strides
+// instead of materialized StateHolder objects.
+//
+// Deviations:
+// - No owner / defaultState / StateDefinition.Factory generics: the owner and
+//   the BlockState factory belong to the Block layer, which keys states by
+//   their local id.
+// - No StateHolder neighbour cache: any() is state id 0 and set_value/cycle
+//   compute the neighbour id from the same product, which is exactly what the
+//   cached table holds.
+// - The Builder's IllegalArgumentException messages become typed
+//   StateDefinitionError values; NAME_PATTERN (^[a-z0-9_]+$) lives in
+//   valid_name.
+// - propertiesCodec / MapCodec and the protected constructor are deferred
+//   with the Codec framework.
+
+@derive(Eq)
+pub enum StateDefinitionError {
+    InvalidPropertyName { name: str },
+    TooFewValues { name: str },
+    InvalidValueName { property: str, value: str },
+    DuplicateProperty { name: str },
+}
+
+// StateDefinition.NAME_PATTERN: ^[a-z0-9_]+$ (ASCII lower case, digits, '_').
+pub fn valid_name(name: str) -> bool {
+    if name.len() == 0u64 { return false }
+    for c in name.chars() {
+        let ok = c == 95u32 || (c >= 97u32 && c <= 122u32) || (c >= 48u32 && c <= 57u32)
+        if !ok { return false }
+    }
+    true
+}
+
+@derive(Eq)
+pub struct StateDefinition {
+    // Properties sorted by name, with their possible-value counts and
+    // row-major strides (the last property in name order varies fastest).
+    props: Vec<Property>,
+    counts: Vec<u64>,
+    strides: Vec<u64>,
+    states: u64,
+}
+
+pub struct StateDefinitionBuilder {
+    props: Vec<Property>,
+}
+
+// Vec<Property> has no copy indexing; every read goes through this.
+priv fn prop_at(props: Vec<Property>, i: u64) -> Property {
+    props.get_cloned(i).unwrap_or(bool_property(""))
+}
+
+pub fn StateDefinitionBuilder.new() -> StateDefinitionBuilder {
+    StateDefinitionBuilder { props: Vec.new<Property>() }
+}
+
+// Builder.add(Property...): validates each property like Java's
+// validateProperty and keeps it under its name.
+pub fn StateDefinitionBuilder.add(mut b: StateDefinitionBuilder, prop: Property) -> () fails { StateDefinitionError } {
+    let name = Property.name(prop)
+    if !valid_name(name) { fail StateDefinitionError.InvalidPropertyName { name: name } }
+    if Property.possible_count(prop) <= 1u64 { fail StateDefinitionError.TooFewValues { name: name } }
+    let n = Property.possible_count(prop)
+    let i: u64 = 0u64
+    while i < n {
+        let vn = Property.value_name(prop, i).unwrap_or("")
+        if !valid_name(vn) { fail StateDefinitionError.InvalidValueName { property: name.clone(), value: vn } }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < b.props.len() {
+        if Property.name(prop_at(b.props, j)) == name { fail StateDefinitionError.DuplicateProperty { name: name } }
+        j += 1u64
+    }
+    b.props.push(prop.clone())
+}
+
+// Builder.create(defaultState, factory): only the state layout remains here.
+pub fn StateDefinitionBuilder.create(b: StateDefinitionBuilder) -> StateDefinition {
+    let props = b.props.clone()
+    props.sort_by(|x, y| std.text.cmp(Property.name(x), Property.name(y)))
+    let n = props.len()
+    let counts = Vec.new<u64>()
+    let strides = Vec.filled<u64>(n, 1u64)
+    let i: u64 = 0u64
+    while i < n {
+        counts.push(Property.possible_count(prop_at(props, i)))
+        i += 1u64
+    }
+    let total: u64 = 1u64
+    let k = n
+    while k > 0u64 {
+        k -= 1u64
+        strides[k] = total
+        total *= counts[k]
+    }
+    StateDefinition { props, counts, strides, states: total }
+}
+
+// getPossibleStates().size()
+pub fn StateDefinition.possible_states(d: StateDefinition) -> u64 { d.states }
+
+// any(): the first state of the product, which is also the default state.
+pub fn StateDefinition.any(d: StateDefinition) -> u64 { 0u64 }
+
+pub fn StateDefinition.is_singleton(d: StateDefinition) -> bool { d.props.is_empty() }
+
+// getProperties() in name order.
+pub fn StateDefinition.properties(d: StateDefinition) -> Vec<Property> { d.props.clone() }
+
+// getProperty(name)
+pub fn StateDefinition.property(d: StateDefinition, name: str) -> Option<Property> {
+    let i: u64 = 0u64
+    while i < d.props.len() {
+        let p = prop_at(d.props, i)
+        if Property.name(p) == name { return .Some(p) }
+        i += 1u64
+    }
+    .None
+}
+
+// Position of `name` in name order; `.None` when the property is absent.
+pub fn StateDefinition.property_index(d: StateDefinition, name: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < d.props.len() {
+        if Property.name(prop_at(d.props, i)) == name { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+// getValue(property) as the value's internal index.
+pub fn StateDefinition.value_index(d: StateDefinition, state: u64, name: str) -> Option<u64> {
+    if state >= d.states { return .None }
+    match StateDefinition.property_index(d, name) {
+        .Some(i) => .Some((state / d.strides[i]) % d.counts[i]),
+        .None => .None,
+    }
+}
+
+// getName(getValue(property)): the serialized value name in `state`.
+pub fn StateDefinition.value_name(d: StateDefinition, state: u64, name: str) -> Option<str> {
+    if state >= d.states { return .None }
+    match StateDefinition.property_index(d, name) {
+        .Some(i) => Property.value_name(prop_at(d.props, i), (state / d.strides[i]) % d.counts[i]),
+        .None => .None,
+    }
+}
+
+// State id of a full value-index vector in property name order; `.None` on a
+// length mismatch or an out-of-range index.
+pub fn StateDefinition.state_id(d: StateDefinition, values: Vec<u64>) -> Option<u64> {
+    if values.len() != d.props.len() { return .None }
+    let id: u64 = 0u64
+    let i: u64 = 0u64
+    while i < d.props.len() {
+        let v = values[i]
+        if v >= d.counts[i] { return .None }
+        id += v * d.strides[i]
+        i += 1u64
+    }
+    .Some(id)
+}
+
+// The value indices of `state` in property name order.
+pub fn StateDefinition.state_values(d: StateDefinition, state: u64) -> Option<Vec<u64>> {
+    if state >= d.states { return .None }
+    let out = Vec.new<u64>()
+    let i: u64 = 0u64
+    while i < d.props.len() {
+        out.push((state / d.strides[i]) % d.counts[i])
+        i += 1u64
+    }
+    .Some(out)
+}
+
+// StateHolder.setValue: the neighbour state id with `name` moved to value
+// index `index`.
+pub fn StateDefinition.set_value(d: StateDefinition, state: u64, name: str, index: u64) -> Option<u64> {
+    if state >= d.states { return .None }
+    match StateDefinition.property_index(d, name) {
+        .Some(i) => {
+            let stride = d.strides[i]
+            let count = d.counts[i]
+            if index >= count { return .None }
+            let cur = (state / stride) % count
+            .Some(state - cur * stride + index * stride)
+        }
+        .None => .None,
+    }
+}
+
+// StateHolder.cycle: the next value of `name`, wrapping to the first.
+pub fn StateDefinition.cycle(d: StateDefinition, state: u64, name: str) -> Option<u64> {
+    match StateDefinition.property_index(d, name) {
+        .Some(i) => {
+            let count = d.counts[i]
+            let cur = match StateDefinition.value_index(d, state, name) {
+                .Some(c) => c,
+                .None => return .None,
+            }
+            let next = if cur + 1u64 == count { 0u64 } else { cur + 1u64 }
+            StateDefinition.set_value(d, state, name, next)
+        }
+        .None => .None,
+    }
+}
+
+// StateHolder.toString's "name=value,..." body (the owner prefix belongs to
+// the Block layer).
+pub fn StateDefinition.state_string(d: StateDefinition, state: u64) -> Option<str> {
+    if state >= d.states { return .None }
+    if d.props.is_empty() { return .Some("") }
+    let parts = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < d.props.len() {
+        let p = prop_at(d.props, i)
+        let pname = Property.name(p)
+        let idx = (state / d.strides[i]) % d.counts[i]
+        let vname = Property.value_name(p, idx).unwrap_or("")
+        parts.push("${pname}=${vname}")
+        i += 1u64
+    }
+    .Some(std.text.join(parts, ","))
+}

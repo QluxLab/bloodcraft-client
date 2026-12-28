@@ -1,0 +1,221 @@
+namespace minecraft.world.block.state
+
+// Java reference: properties/BooleanProperty, properties/IntegerProperty,
+// properties/EnumProperty, StateDefinition, BlockBehaviour.Properties,
+// material/PushReaction.
+
+priv fn value_list3(a: str, b: str, c: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push(a.clone())
+    out.push(b.clone())
+    out.push(c.clone())
+    out
+}
+
+test "boolean and integer properties map names to internal indexes" {
+    let b = bool_property("lit")
+    assert Property.name(b) == "lit"
+    assert Property.possible_count(b) == 2u64
+    assert Property.value_name(b, 0u64) == .Some("true")
+    assert Property.value_name(b, 1u64) == .Some("false")
+    assert Property.value_name(b, 2u64).is_none()
+    assert Property.parse_value(b, "true") == .Some(0u64)
+    assert Property.parse_value(b, "false") == .Some(1u64)
+    assert Property.parse_value(b, "TRUE").is_none()
+
+    let n = int_property("power", 0i32, 15i32)?
+    assert Property.possible_count(n) == 16u64
+    assert Property.value_name(n, 0u64) == .Some("0")
+    assert Property.value_name(n, 15u64) == .Some("15")
+    assert Property.value_name(n, 16u64).is_none()
+    assert Property.parse_value(n, "15") == .Some(15u64)
+    assert Property.parse_value(n, "16").is_none()
+    assert Property.parse_value(n, "-1").is_none()
+    assert Property.parse_value(n, "abc").is_none()
+
+    let shifted = int_property("level", 2i32, 4i32)?
+    assert Property.possible_names(shifted) == value_list3("2", "3", "4")
+    assert Property.parse_value(shifted, "3") == .Some(1u64)
+}
+
+test "integer and enum property construction errors are typed" {
+    match try int_property("power", -1i32, 3i32) {
+        .Err(e) => assert e == PropertyError.NegativeMin { name: "power" },
+        .Ok(_) => assert false,
+    }
+    match try int_property("power", 3i32, 3i32) {
+        .Err(e) => assert e == PropertyError.MaxNotAboveMin { name: "power" },
+        .Ok(_) => assert false,
+    }
+    let empty = Vec.new<str>()
+    match try enum_property("facing", empty) {
+        .Err(e) => assert e == PropertyError.EmptyEnum { name: "facing" },
+        .Ok(_) => assert false,
+    }
+}
+
+test "enum property keeps declared order and serialized names" {
+    let e = enum_property("facing", value_list3("north", "east", "south"))?
+    assert Property.possible_count(e) == 3u64
+    assert Property.possible_names(e) == value_list3("north", "east", "south")
+    assert Property.parse_value(e, "east") == .Some(1u64)
+    assert Property.parse_value(e, "west").is_none()
+    assert Property.value_name(e, 2u64) == .Some("south")
+    assert Property.value_name(e, 3u64).is_none()
+}
+
+test "state definition lays states out in sorted-name cartesian order" {
+    let b = StateDefinitionBuilder.new()
+    // Added out of name order on purpose: "half" sorts before "power".
+    StateDefinitionBuilder.add(mut b, int_property("power", 0i32, 3i32)?)?
+    StateDefinitionBuilder.add(mut b, enum_property("half", {
+        let v = Vec.new<str>()
+        v.push("top")
+        v.push("bottom")
+        v
+    })?)?
+    let d = StateDefinitionBuilder.create(b)
+    assert StateDefinition.possible_states(d) == 8u64
+    assert !StateDefinition.is_singleton(d)
+    assert StateDefinition.any(d) == 0u64
+    assert Property.name(StateDefinition.properties(d).get_cloned(0u64).unwrap_or(bool_property("x"))) == "half"
+    assert Property.name(StateDefinition.properties(d).get_cloned(1u64).unwrap_or(bool_property("x"))) == "power"
+    assert Property.name(StateDefinition.property(d, "power").unwrap_or(bool_property("x"))) == "power"
+    assert StateDefinition.property(d, "nope").is_none()
+    assert StateDefinition.property_index(d, "power") == .Some(1u64)
+    // half varies slowest (stride 4), power fastest (stride 1).
+    assert StateDefinition.state_string(d, 0u64) == .Some("half=top,power=0")
+    assert StateDefinition.state_string(d, 6u64) == .Some("half=bottom,power=2")
+    assert StateDefinition.state_id(d, {
+        let vals = Vec.new<u64>()
+        vals.push(1u64)
+        vals.push(2u64)
+        vals
+    }) == .Some(6u64)
+    assert StateDefinition.state_values(d, 6u64).is_some()
+    assert StateDefinition.value_index(d, 6u64, "half") == .Some(1u64)
+    assert StateDefinition.value_name(d, 6u64, "power") == .Some("2")
+    // set_value and cycle walk the same product
+    assert StateDefinition.set_value(d, 6u64, "power", 3u64) == .Some(7u64)
+    assert StateDefinition.set_value(d, 6u64, "power", 4u64).is_none()
+    assert StateDefinition.cycle(d, 6u64, "power") == .Some(7u64)
+    assert StateDefinition.cycle(d, 7u64, "half") == .Some(3u64)
+    assert StateDefinition.set_value(d, 6u64, "nope", 0u64).is_none()
+    assert StateDefinition.value_index(d, 8u64, "half").is_none()
+    assert StateDefinition.state_string(d, 8u64).is_none()
+}
+
+test "singleton state definition has one state and no properties" {
+    let b = StateDefinitionBuilder.new()
+    let d = StateDefinitionBuilder.create(b)
+    assert StateDefinition.possible_states(d) == 1u64
+    assert StateDefinition.is_singleton(d)
+    assert StateDefinition.any(d) == 0u64
+    assert StateDefinition.properties(d).len() == 0u64
+    assert StateDefinition.state_string(d, 0u64) == .Some("")
+    assert StateDefinition.state_id(d, Vec.new<u64>()) == .Some(0u64)
+    assert StateDefinition.set_value(d, 0u64, "x", 0u64).is_none()
+}
+
+test "state definition builder validates names, value counts and duplicates" {
+    let b1 = StateDefinitionBuilder.new()
+    match try StateDefinitionBuilder.add(mut b1, bool_property("Half")) {
+        .Err(e) => assert e == StateDefinitionError.InvalidPropertyName { name: "Half" },
+        .Ok(_) => assert false,
+    }
+    let b2 = StateDefinitionBuilder.new()
+    let one = Vec.new<str>()
+    one.push("only")
+    match try StateDefinitionBuilder.add(mut b2, enum_property("single", one)?) {
+        .Err(e) => assert e == StateDefinitionError.TooFewValues { name: "single" },
+        .Ok(_) => assert false,
+    }
+    let b3 = StateDefinitionBuilder.new()
+    let bad = Vec.new<str>()
+    bad.push("top")
+    bad.push("Bottom")
+    match try StateDefinitionBuilder.add(mut b3, enum_property("half", bad)?) {
+        .Err(e) => assert e == StateDefinitionError.InvalidValueName { property: "half", value: "Bottom" },
+        .Ok(_) => assert false,
+    }
+    let b4 = StateDefinitionBuilder.new()
+    StateDefinitionBuilder.add(mut b4, bool_property("lit"))?
+    match try StateDefinitionBuilder.add(mut b4, int_property("lit", 0i32, 2i32)?) {
+        .Err(e) => assert e == StateDefinitionError.DuplicateProperty { name: "lit" },
+        .Ok(_) => assert false,
+    }
+    assert valid_name("waterlogged") && valid_name("a_1")
+    assert !valid_name("") && !valid_name("Water") && !valid_name("a-b")
+}
+
+test "block behaviour properties start from Java defaults and mutate in place" {
+    let p = BlockBehaviourProperties.of()
+    assert p.has_collision
+    assert p.can_occlude
+    assert std.f32.abs(p.friction - 0.6) < 0.0001
+    assert std.f32.abs(p.speed_factor - 1.0) < 0.0001
+    assert std.f32.abs(p.jump_factor - 1.0) < 0.0001
+    assert p.push_reaction == minecraft.world.level.material.PushReaction.PushPull
+    assert p.spawn_terrain_particles
+    assert !p.is_air && !p.replaceable && !p.is_randomly_ticking
+
+    BlockBehaviourProperties.strength(mut p, 3.0, -2.0)
+    assert std.f32.abs(p.destroy_time - 3.0) < 0.0001
+    // explosionResistance clamps negatives to 0
+    assert std.f32.abs(p.explosion_resistance - 0.0) < 0.0001
+    BlockBehaviourProperties.no_collision(mut p)
+    assert !p.has_collision && !p.can_occlude
+    BlockBehaviourProperties.no_occlusion(mut p)
+    assert !p.can_occlude
+    BlockBehaviourProperties.air(mut p)
+    assert p.is_air
+    BlockBehaviourProperties.random_ticks(mut p)
+    assert p.is_randomly_ticking
+    BlockBehaviourProperties.replaceable(mut p)
+    assert p.replaceable
+    BlockBehaviourProperties.requires_correct_tool_for_drops(mut p)
+    assert p.requires_correct_tool_for_drops
+    BlockBehaviourProperties.no_terrain_particles(mut p)
+    assert !p.spawn_terrain_particles
+    BlockBehaviourProperties.push_reaction(mut p, minecraft.world.level.material.PushReaction.Immoveable)
+    assert p.push_reaction == minecraft.world.level.material.PushReaction.Immoveable
+    BlockBehaviourProperties.push_reaction(mut p, minecraft.world.level.material.PushReaction.PushPull)
+
+    let q = BlockBehaviourProperties.of()
+    BlockBehaviourProperties.strength_of(mut q, 5.0)
+    assert std.f32.abs(q.destroy_time - 5.0) < 0.0001
+    assert std.f32.abs(q.explosion_resistance - 5.0) < 0.0001
+    BlockBehaviourProperties.instabreak(mut q)
+    assert std.f32.abs(q.destroy_time - 0.0) < 0.0001
+    assert std.f32.abs(q.explosion_resistance - 0.0) < 0.0001
+    BlockBehaviourProperties.friction(mut q, 0.9)
+    BlockBehaviourProperties.speed_factor(mut q, 0.5)
+    BlockBehaviourProperties.jump_factor(mut q, 0.5)
+    BlockBehaviourProperties.bounce_restitution(mut q, 0.4)
+    BlockBehaviourProperties.fall_distance_reduction(mut q, 2.0)
+    assert std.f32.abs(q.friction - 0.9) < 0.0001
+    assert std.f32.abs(q.bounce_restitution - 0.4) < 0.0001
+    assert std.f32.abs(q.fall_distance_reduction - 2.0) < 0.0001
+    assert q.liquid == false && q.ignited_by_lava == false
+    BlockBehaviourProperties.liquid(mut q)
+    BlockBehaviourProperties.ignited_by_lava(mut q)
+    BlockBehaviourProperties.force_solid_on(mut q)
+    BlockBehaviourProperties.force_solid_off(mut q)
+    assert q.liquid && q.ignited_by_lava && q.force_solid_on && q.force_solid_off
+
+    BlockBehaviourProperties.destroy_time(mut q, 7.5)
+    BlockBehaviourProperties.explosion_resistance(mut q, 2.5)
+    BlockBehaviourProperties.dynamic_shape(mut q)
+    assert std.f32.abs(q.destroy_time - 7.5) < 0.0001
+    assert std.f32.abs(q.explosion_resistance - 2.5) < 0.0001
+    assert q.dynamic_shape
+}
+
+test "push reaction ids keep declaration order and round-trip" {
+    let pull = minecraft.world.level.material.PushReaction.PushPull
+    assert minecraft.world.level.material.PushReaction.id(pull) == 0i32
+    assert minecraft.world.level.material.PushReaction.id(minecraft.world.level.material.PushReaction.IgnoreEntity) == 4i32
+    assert minecraft.world.level.material.PushReaction.by_id(2) == .Some(minecraft.world.level.material.PushReaction.Popped)
+    assert minecraft.world.level.material.PushReaction.by_id(-1).is_none()
+    assert minecraft.world.level.material.PushReaction.by_id(5).is_none()
+}

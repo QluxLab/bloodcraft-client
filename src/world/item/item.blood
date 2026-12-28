@@ -1,0 +1,80 @@
+namespace minecraft.world.item
+
+// Port of the component-driven core of net.minecraft.world.item.Item plus the
+// part of Item.Properties that builds plain item components.
+//
+// Java's Item reads its DataComponentMap from the intrusive registry holder
+// (BuiltInRegistries.ITEM components are bound at registration, filled by
+// DataComponentInitializers from Item.Properties.finalizeInitializer), and
+// getDefaultMaxStackSize reads MAX_STACK_SIZE with a fallback of 1. The port
+// has no registry-bound holder or component initializers yet, so an Item
+// carries its component map directly and ItemProperties accumulates the
+// component patches a constructor would have produced.
+//
+// Deviations: the codecs/stream codecs, the behaviour hooks (useOn, ...),
+// Item.Properties.component for payload types, the crafting remainder and the
+// COMMON_ITEM_COMPONENTS defaults filled in at registration are deferred with
+// their layers.
+//
+// Constants keep Java's names and values: DEFAULT_MAX_STACK_SIZE 64,
+// ABSOLUTE_MAX_STACK_SIZE 99, MAX_BAR_WIDTH 13,
+// APPROXIMATELY_INFINITE_USE_DURATION 72000.
+
+pub const DEFAULT_MAX_STACK_SIZE: i32 = 64i32
+pub const ABSOLUTE_MAX_STACK_SIZE: i32 = 99i32
+pub const MAX_BAR_WIDTH: i32 = 13i32
+pub const APPROXIMATELY_INFINITE_USE_DURATION: i32 = 72000i32
+
+@derive(Eq)
+pub struct Item {
+    components: minecraft.core.component.DataComponentMap,
+}
+
+// Java's Item.components()
+pub fn Item.components(item: Item) -> minecraft.core.component.DataComponentMap {
+    item.components.clone()
+}
+
+// Java's getDefaultMaxStackSize(): the MAX_STACK_SIZE component, 1 when absent.
+pub fn Item.default_max_stack_size(item: Item) -> i32 {
+    match minecraft.core.component.DataComponentMap.get_typed(item.components, minecraft.core.component.DataComponents.max_stack_size()) {
+        .Some(n) => n,
+        .None => 1i32,
+    }
+}
+
+@derive(Eq)
+pub struct ItemProperties {
+    components: minecraft.core.component.DataComponentMap,
+}
+
+pub fn ItemProperties.new() -> ItemProperties {
+    ItemProperties { components: minecraft.core.component.DataComponentMap.empty() }
+}
+
+// Item.Properties.stacksTo(max): sets MAX_STACK_SIZE; the 1..=99 range is
+// enforced by the component's from_tag when it is decoded.
+pub fn ItemProperties.stacks_to(p: ItemProperties, max: i32) -> ItemProperties {
+    let components = minecraft.core.component.DataComponentMap.with(p.components, minecraft.core.component.DataComponents.max_stack_size(), max)
+    ItemProperties { components }
+}
+
+// Item.Properties.durability(maxDamage): MAX_DAMAGE = max, MAX_STACK_SIZE = 1,
+// DAMAGE = 0.
+pub fn ItemProperties.durability(p: ItemProperties, max_damage: i32) -> ItemProperties {
+    let c1 = minecraft.core.component.DataComponentMap.with(p.components, minecraft.core.component.DataComponents.max_damage(), max_damage)
+    let c2 = minecraft.core.component.DataComponentMap.with(c1, minecraft.core.component.DataComponents.max_stack_size(), 1i32)
+    let c3 = minecraft.core.component.DataComponentMap.with(c2, minecraft.core.component.DataComponents.damage(), 0i32)
+    ItemProperties { components: c3 }
+}
+
+// Item.Properties.rarity(rarity): sets the RARITY component.
+pub fn ItemProperties.rarity(p: ItemProperties, rarity: Rarity) -> ItemProperties {
+    let components = minecraft.core.component.DataComponentMap.with(p.components, minecraft.core.component.DataComponents.rarity(), rarity)
+    ItemProperties { components }
+}
+
+// Item.Properties.build(): the accumulated components become the item's map.
+pub fn ItemProperties.build(p: ItemProperties) -> Item {
+    Item { components: p.components.clone() }
+}
