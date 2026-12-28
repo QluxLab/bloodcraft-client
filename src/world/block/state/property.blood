@@ -1,0 +1,135 @@
+namespace minecraft.world.block.state
+
+// Port of net.minecraft.world.level.block.state.properties.Property with its
+// three concrete subclasses BooleanProperty, IntegerProperty and EnumProperty.
+//
+// Java's abstract class plus subclasses become one enum whose variants carry
+// each subclass's fields. A property's values are addressed by their internal
+// index, the integer Minecraft packs into block state ids:
+//   BooleanProperty  [true, false]  (TRUE_INDEX = 0, FALSE_INDEX = 1)
+//   IntegerProperty  min..=max      (index = value - min)
+//   EnumProperty     the selected values in order (Java: Enum.ordinal mapped
+//                    through the filter order)
+// EnumProperty<T extends Enum<T> & StringRepresentable> is reduced to the
+// serialized value names the class exposes; no enum type or ordinal survives.
+//
+// Deviations: Java throws IllegalArgumentException for a negative min, a max
+// not above min, or an empty enum value list; the port fails with a typed
+// PropertyError. toString/hashCode, the Codec/valueCodec fields, the
+// Property.Value record and parseValue (DynamicOps/StateHolder) stay deferred
+// with the Codec framework. Equality is structural: Java compares value class
+// plus name (IntegerProperty and EnumProperty additionally compare their value
+// lists), which is what derived Eq does.
+
+@derive(Eq)
+pub enum PropertyError {
+    NegativeMin { name: str },
+    MaxNotAboveMin { name: str },
+    EmptyEnum { name: str },
+}
+
+@derive(Eq)
+pub enum Property {
+    Bool { name: str },
+    Int { name: str, min: i32, max: i32 },
+    Enum { name: str, values: Vec<str> },
+}
+
+// BooleanProperty.create(name)
+pub fn bool_property(name: str) -> Property {
+    .Bool { name: name.clone() }
+}
+
+// IntegerProperty.create(name, min, max): min >= 0 and max > min.
+pub fn int_property(name: str, min: i32, max: i32) -> Property fails { PropertyError } {
+    if min < 0i32 { fail PropertyError.NegativeMin { name: name.clone() } }
+    if max <= min { fail PropertyError.MaxNotAboveMin { name: name.clone() } }
+    .Int { name: name.clone(), min, max }
+}
+
+// EnumProperty.create(name, ...) from the selected values' serialized names in
+// internal-index order.
+pub fn enum_property(name: str, values: Vec<str>) -> Property fails { PropertyError } {
+    if values.is_empty() { fail PropertyError.EmptyEnum { name: name.clone() } }
+    .Enum { name: name.clone(), values: values.clone() }
+}
+
+pub fn Property.name(p: Property) -> str {
+    match p {
+        .Bool { name } => name.clone(),
+        .Int { name, .. } => name.clone(),
+        .Enum { name, .. } => name.clone(),
+    }
+}
+
+// getPossibleValues().size()
+pub fn Property.possible_count(p: Property) -> u64 {
+    match p {
+        .Bool { .. } => 2u64,
+        .Int { min, max, .. } => (max - min + 1i32).to_u64(),
+        .Enum { values, .. } => values.len(),
+    }
+}
+
+// getPossibleValues() as serialized names in internal-index order.
+pub fn Property.possible_names(p: Property) -> Vec<str> {
+    let out = Vec.new<str>()
+    let n = Property.possible_count(p)
+    let i: u64 = 0u64
+    while i < n {
+        match Property.value_name(p, i) {
+            .Some(s) => out.push(s),
+            .None => {}
+        }
+        i += 1u64
+    }
+    out
+}
+
+// getName(T value) addressed by the value's internal index.
+pub fn Property.value_name(p: Property, index: u64) -> Option<str> {
+    match p {
+        .Bool { .. } => if index == 0u64 { .Some("true") } else if index == 1u64 { .Some("false") } else { .None },
+        .Int { min, max, .. } => {
+            if index >= (max - min + 1i32).to_u64() {
+                .None
+            } else {
+                let v = min + index.to_i32()
+                .Some("${v}")
+            }
+        }
+        .Enum { values, .. } => {
+            if index < values.len() { values.get_cloned(index) } else { .None }
+        }
+    }
+}
+
+// getValue(String name) followed by getInternalIndex: the serialized value
+// name back to its internal index. `.None` where Java returns
+// Optional.empty() or -1.
+pub fn Property.parse_value(p: Property, name: str) -> Option<u64> {
+    match p {
+        .Bool { .. } => {
+            if name == "true" { .Some(0u64) } else if name == "false" { .Some(1u64) } else { .None }
+        }
+        .Int { min, max, .. } => {
+            let parsed: Option<i32> = try std.num.parse_i32(name)
+            match parsed {
+                .Some(v) => if v >= min && v <= max { .Some(v.to_u64() - min.to_u64()) } else { .None },
+                .None => .None,
+            }
+        }
+        .Enum { values, .. } => {
+            let i: u64 = 0u64
+            let found: Option<u64> = .None
+            while i < values.len() {
+                match values.get_view(i) {
+                    .Some(v) => if v == name { found = .Some(i) },
+                    .None => {}
+                }
+                i += 1u64
+            }
+            found
+        }
+    }
+}

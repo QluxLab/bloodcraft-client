@@ -1,0 +1,35 @@
+namespace minecraft.world.level.material
+
+// Port of net.minecraft.world.level.material.PushReaction: the plain five-value
+// enum telling pistons and other movers what may happen to a block. Java's
+// enum needs no codec or name mapping; the port keeps declaration order as id.
+
+@derive(Copy, Eq, Show)
+pub enum PushReaction {
+    PushPull,
+    Push,
+    Popped,
+    Immoveable,
+    IgnoreEntity,
+}
+
+pub fn PushReaction.id(r: PushReaction) -> i32 {
+    match r {
+        .PushPull => 0,
+        .Push => 1,
+        .Popped => 2,
+        .Immoveable => 3,
+        .IgnoreEntity => 4,
+    }
+}
+
+pub fn PushReaction.by_id(id: i32) -> Option<PushReaction> {
+    match id {
+        0 => .Some(.PushPull),
+        1 => .Some(.Push),
+        2 => .Some(.Popped),
+        3 => .Some(.Immoveable),
+        4 => .Some(.IgnoreEntity),
+        _ => .None,
+    }
+}
