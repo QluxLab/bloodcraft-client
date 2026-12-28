@@ -1,0 +1,140 @@
+namespace voxel
+
+// Software rasterizer: z-buffered, perspective-correct, nearest-neighbour
+// textured triangles into an RGBA8 framebuffer. No near-plane clipping: any
+// triangle with a vertex behind the near plane is dropped as a whole, which is
+// enough for the spike's exterior orbit camera.
+
+pub struct Framebuffer {
+    pub w: u64,
+    pub h: u64,
+    /// RGBA8, row-major from the top row.
+    pub color: Vec<u8>,
+    /// View-space depth per pixel; +inf means empty.
+    pub depth: Vec<f32>,
+}
+
+pub fn Framebuffer.new(w: u64, h: u64) -> Framebuffer {
+    let color = Vec.filled<u8>(w * h * 4u64, 0u8)
+    let depth = Vec.filled<f32>(w * h, std.f32.INFINITY)
+    Framebuffer { w, h, color, depth }
+}
+
+/// Fills every pixel with one colour and resets the depth buffer.
+pub fn Framebuffer.clear(mut fb: Framebuffer, r: u8, g: u8, b: u8) {
+    let n = fb.w * fb.h
+    let i: u64 = 0u64
+    while i < n {
+        fb.depth[i] = std.f32.INFINITY
+        let c = i * 4u64
+        fb.color[c] = r
+        fb.color[c + 1u64] = g
+        fb.color[c + 2u64] = b
+        fb.color[c + 3u64] = 255u8
+        i += 1u64
+    }
+}
+
+/// Screen-space vertex: pixel coordinates, view depth and atlas UV.
+@derive(Copy)
+pub struct ScreenVert {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub u: f32,
+    pub v: f32,
+}
+
+pub fn ScreenVert.zero() -> ScreenVert {
+    ScreenVert { x: 0.0, y: 0.0, z: 1.0, u: 0.0, v: 0.0 }
+}
+
+priv fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
+    (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+}
+
+priv fn shade_u8(c: u8, shade: f32) -> u8 {
+    let v = c.to_f32() * shade
+    if v <= 0.0 { 0u8 } else if v >= 255.0 { 255u8 } else { v.to_u64().to_u8() }
+}
+
+/// Rasterizes one triangle: barycentric fill, z-test per pixel (smaller
+/// view-space depth wins), UVs interpolated perspective-correctly through
+/// 1/z, sampled from `at` with nearest filtering and scaled by `shade`.
+pub fn raster_tri(mut fb: Framebuffer, a: ScreenVert, b: ScreenVert, c: ScreenVert, shade: f32, at: Atlas) {
+    let area = edge(a.x, a.y, b.x, b.y, c.x, c.y)
+    if std.f32.abs(area) < 0.00001 { return }
+    let inv_area = 1.0 / area
+    let last_x = (fb.w - 1u64).to_f32()
+    let last_y = (fb.h - 1u64).to_f32()
+    let min_x = std.f32.min(a.x, std.f32.min(b.x, c.x))
+    let max_x = std.f32.max(a.x, std.f32.max(b.x, c.x))
+    let min_y = std.f32.min(a.y, std.f32.min(b.y, c.y))
+    let max_y = std.f32.max(a.y, std.f32.max(b.y, c.y))
+    if max_x < 0.0 || max_y < 0.0 || min_x > last_x || min_y > last_y { return }
+    let x0 = if min_x < 0.0 { 0u64 } else { std.f32.floor(min_x).to_u64() }
+    let x1 = if max_x > last_x { fb.w - 1u64 } else { std.f32.floor(max_x).to_u64() }
+    let y0 = if min_y < 0.0 { 0u64 } else { std.f32.floor(min_y).to_u64() }
+    let y1 = if max_y > last_y { fb.h - 1u64 } else { std.f32.floor(max_y).to_u64() }
+    let inv_az = 1.0 / a.z
+    let inv_bz = 1.0 / b.z
+    let inv_cz = 1.0 / c.z
+    let py = y0
+    while py <= y1 {
+        let sy = py.to_f32() + 0.5
+        let px = x0
+        while px <= x1 {
+            let sx = px.to_f32() + 0.5
+            let w0 = edge(b.x, b.y, c.x, c.y, sx, sy) * inv_area
+            let w1 = edge(c.x, c.y, a.x, a.y, sx, sy) * inv_area
+            let w2 = edge(a.x, a.y, b.x, b.y, sx, sy) * inv_area
+            if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                let iz = w0 * inv_az + w1 * inv_bz + w2 * inv_cz
+                if iz > 0.0 {
+                    let z = 1.0 / iz
+                    let idx = py * fb.w + px
+                    if z < fb.depth[idx] {
+                        let u = (w0 * a.u * inv_az + w1 * b.u * inv_bz + w2 * c.u * inv_cz) * z
+                        let v = (w0 * a.v * inv_az + w1 * b.v * inv_bz + w2 * c.v * inv_cz) * z
+                        let (r, g, bl) = Atlas.sample(at, u, v)
+                        let c4 = idx * 4u64
+                        fb.color[c4] = shade_u8(r, shade)
+                        fb.color[c4 + 1u64] = shade_u8(g, shade)
+                        fb.color[c4 + 2u64] = shade_u8(bl, shade)
+                        fb.color[c4 + 3u64] = 255u8
+                        fb.depth[idx] = z
+                    }
+                }
+            }
+            px += 1u64
+        }
+        py += 1u64
+    }
+}
+
+priv fn to_screen(cam: Camera, w: u64, h: u64, v: Vertex) -> Option<ScreenVert> {
+    match Camera.project(cam, w, h, v.pos) {
+        .Some((x, y, z)) => .Some(ScreenVert { x, y, z, u: v.u, v: v.v }),
+        .None => .None,
+    }
+}
+
+/// Projects `tris` with `cam` and rasterizes them into `fb` (cleared by the
+/// caller). Returns how many triangles reached the rasterizer; triangles with
+/// any vertex past the near plane are dropped.
+pub fn render(mut fb: Framebuffer, cam: Camera, tris: Vec<Tri>, at: Atlas) -> u64 {
+    let drawn: u64 = 0u64
+    let i: u64 = 0u64
+    while i < tris.len() {
+        let t = tris[i]
+        let sa = to_screen(cam, fb.w, fb.h, t.a)
+        let sb = to_screen(cam, fb.w, fb.h, t.b)
+        let sc = to_screen(cam, fb.w, fb.h, t.c)
+        if sa.is_some() && sb.is_some() && sc.is_some() {
+            raster_tri(mut fb, sa.unwrap_or(ScreenVert.zero()), sb.unwrap_or(ScreenVert.zero()), sc.unwrap_or(ScreenVert.zero()), t.shade, at)
+            drawn += 1u64
+        }
+        i += 1u64
+    }
+    drawn
+}

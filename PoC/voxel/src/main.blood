@@ -1,0 +1,76 @@
+namespace voxel
+
+// Voxel render spike CLI, no window needed:
+//
+//   voxel --dump out.bmp [--w 640 --h 480]   one frame, BMP out
+//   voxel --bench 30 [--w 640 --h 480]       timed frames with an orbiting camera
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    match try run() {
+        .Ok(code) => code,
+        .Err(_e) => {
+            std.sys.Stdio.eprintln("voxel: io error")
+            1u8
+        },
+    }
+}
+
+pub fn run() -> u8 needs { std.sys.Host, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let dump: str = ""
+    let bench: u64 = 0u64
+    let w: u64 = 640u64
+    let h: u64 = 480u64
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--dump" && i + 1u64 < args.len() {
+            dump = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--bench" && i + 1u64 < args.len() {
+            bench = std.num.parse_u64(args[i + 1u64]) ?? 0u64
+            i += 2u64
+        } else if a == "--w" && i + 1u64 < args.len() {
+            w = std.num.parse_u64(args[i + 1u64]) ?? 640u64
+            i += 2u64
+        } else if a == "--h" && i + 1u64 < args.len() {
+            h = std.num.parse_u64(args[i + 1u64]) ?? 480u64
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    if (dump.len() == 0 && bench == 0u64) || w == 0u64 || h == 0u64 {
+        std.sys.Stdio.eprintln("usage: voxel --dump out.bmp | --bench N [--w W --h H]")
+        return 2u8
+    }
+    let at = Atlas.new()
+    let g = terrain_grid()
+    let tris = build_mesh(g)
+    std.sys.Stdio.eprintln("voxel: ${g.sx}x${g.sy}x${g.sz} grid -> ${tris.len() / 2u64} quads (${tris.len()} tris)")
+    let fb = Framebuffer.new(w, h)
+    if dump.len() > 0 {
+        let cam = camera_at(0.7, h)
+        Framebuffer.clear(mut fb, SKY_R, SKY_G, SKY_H)
+        let drawn = render(mut fb, cam, tris, at)
+        let bytes = encode_bmp(fb)
+        std.sys.Fs.write(dump, bytes)?
+        std.sys.Stdio.eprintln("dump: ${dump} ${w}x${h}, $drawn tris")
+        return 0u8
+    }
+    let t0 = std.sys.Clock.wall().ns
+    let f: u64 = 0u64
+    let drawn_total: u64 = 0u64
+    while f < bench {
+        let yaw = 0.7 + f.to_f32() * 0.05
+        let cam = camera_at(yaw, h)
+        Framebuffer.clear(mut fb, SKY_R, SKY_G, SKY_H)
+        drawn_total += render(mut fb, cam, tris, at)
+        f += 1u64
+    }
+    let t1 = std.sys.Clock.wall().ns
+    let ms = (t1 - t0).to_f64() / 1000000.0
+    let per = ms / bench.to_f64()
+    std.sys.Stdio.eprintln("bench: $bench frames ${w}x${h}, $ms ms total, $per ms/frame, ${drawn_total / bench} tris/frame")
+    0u8
+}
