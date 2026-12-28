@@ -1,0 +1,16 @@
+namespace minecraft.world.level.chunk
+
+// Failures shared by the chunk storage ports (palettes, PalettedContainer,
+// DataLayer). Java raises several unrelated exception types here
+// (IllegalArgumentException, IllegalStateException,
+// MissingPaletteEntryException, PaletteResize's IllegalStateException); the
+// port funnels them through one typed enum.
+
+@derive(Copy, Eq, Show)
+pub enum ChunkError {
+    MissingPaletteEntry { index: i32 },
+    UninitializedPalette,
+    ResizeNotExpected { bits: i32 },
+    PaletteTooLarge { size: i32 },
+    InvalidDataLayerLength { got: i32 },
+}

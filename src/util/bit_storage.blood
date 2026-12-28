@@ -1,0 +1,233 @@
+namespace minecraft.util
+
+// Port of net.minecraft.util.BitStorage with its two implementations
+// ZeroBitStorage (bits == 0, everything reads 0) and SimpleBitStorage (1..=32
+// bits per value packed little-endian into 64-bit cells).
+//
+// Deviations:
+// - BitStorage is an interface in Java; the port is one enum with the two
+//   implementations as variants, and the `fails { BitStorageError }` row
+//   replaces Validate.inclusiveBetween / InitializationException.
+// - SimpleBitStorage's MAGIC reciprocal-multiply table (cellIndex) is replaced
+//   by plain integer division index / valuesPerLong, which is the division
+//   the table computes.
+// - getAll(IntConsumer) is not ported: its output is exactly unpack()'s.
+// - copy() is named to_copy (`copy` is a reserved method name); Zero copy
+//   returns an equal value.
+// - The bitfield clear `cell & ~(mask << bit)` becomes the equivalent XOR of
+//   the current field, since the operator set has no bitwise NOT.
+
+@derive(Copy, Eq, Show)
+pub enum BitStorageError {
+    InvalidBits { bits: i32 },
+    IndexOutOfRange { index: i32, size: i32 },
+    ValueOutOfRange { value: i32, bits: i32 },
+    InvalidLength { got: i32, expected: i32 },
+}
+
+pub enum BitStorage {
+    Zero { size: i32 },
+    Simple { bits: i32, size: i32, values_per_long: i32, data: Vec<u64> },
+}
+
+pub fn BitStorage.zero(size: i32) -> BitStorage {
+    .Zero { size }
+}
+
+// SimpleBitStorage(bits, size) with zeroed data.
+pub fn BitStorage.new(bits: i32, size: i32) -> BitStorage fails { BitStorageError } {
+    if bits < 1i32 || bits > 32i32 { fail BitStorageError.InvalidBits { bits } }
+    let values_per_long = 64i32 / bits
+    let len = (size + values_per_long - 1i32) / values_per_long
+    .Simple { bits, size, values_per_long, data: Vec.filled<u64>(len.to_u64(), 0u64) }
+}
+
+// SimpleBitStorage(bits, size, long[] data): raw cells, length validated.
+pub fn BitStorage.from_raw(bits: i32, size: i32, data: Vec<u64>) -> BitStorage fails { BitStorageError } {
+    if bits < 1i32 || bits > 32i32 { fail BitStorageError.InvalidBits { bits } }
+    let values_per_long = 64i32 / bits
+    let expected = (size + values_per_long - 1i32) / values_per_long
+    if data.len() != expected.to_u64() { fail BitStorageError.InvalidLength { got: data.len().to_i32(), expected } }
+    .Simple { bits, size, values_per_long, data: data.clone() }
+}
+
+// SimpleBitStorage(bits, size, int[] values): packs per-value ints.
+pub fn BitStorage.from_values(bits: i32, size: i32, values: Vec<i32>) -> BitStorage fails { BitStorageError } {
+    if bits < 1i32 || bits > 32i32 { fail BitStorageError.InvalidBits { bits } }
+    let values_per_long = 64i32 / bits
+    let mask = std.u64.mask_below(bits.to_u64())
+    let data = Vec.new<u64>()
+    let input_offset = 0i32
+    while input_offset <= size - values_per_long {
+        let packed: u64 = 0u64
+        let index_in_long = values_per_long - 1i32
+        while index_in_long >= 0i32 {
+            packed = packed << bits.to_u64()
+            packed = packed | (values[(input_offset + index_in_long).to_u64()].to_u64() & mask)
+            index_in_long -= 1i32
+        }
+        data.push(packed)
+        input_offset += values_per_long
+    }
+    let remainder = size - input_offset
+    if remainder > 0i32 {
+        let last: u64 = 0u64
+        let index_in_long = remainder - 1i32
+        while index_in_long >= 0i32 {
+            last = last << bits.to_u64()
+            last = last | (values[(input_offset + index_in_long).to_u64()].to_u64() & mask)
+            index_in_long -= 1i32
+        }
+        data.push(last)
+    }
+    .Simple { bits, size, values_per_long, data }
+}
+
+pub fn BitStorage.size(b: BitStorage) -> i32 {
+    match b {
+        .Zero { size } => size,
+        .Simple { size, .. } => size,
+    }
+}
+
+pub fn BitStorage.bits(b: BitStorage) -> i32 {
+    match b {
+        .Zero { .. } => 0i32,
+        .Simple { bits, .. } => bits,
+    }
+}
+
+// Raw packed cells; ZeroBitStorage.RAW is the empty array.
+pub fn BitStorage.raw(b: BitStorage) -> Vec<u64> {
+    match b {
+        .Zero { .. } => Vec.new<u64>(),
+        .Simple { data, .. } => data.clone(),
+    }
+}
+
+priv fn check_index(index: i32, size: i32) -> () fails { BitStorageError } {
+    if index < 0i32 || index >= size { fail BitStorageError.IndexOutOfRange { index, size } }
+}
+
+priv fn check_value(value: i32, mask: u64, bits: i32) -> () fails { BitStorageError } {
+    if value < 0i32 || value.to_u64() > mask { fail BitStorageError.ValueOutOfRange { value, bits } }
+}
+
+pub fn BitStorage.get(b: BitStorage, index: i32) -> i32 fails { BitStorageError } {
+    match b {
+        .Zero { size } => {
+            check_index(index, size)?
+            0i32
+        }
+        .Simple { bits, size, values_per_long, data } => {
+            check_index(index, size)?
+            let cell = index / values_per_long
+            let cell_value = data[cell.to_u64()]
+            let bit = (index - cell * values_per_long) * bits
+            let mask = std.u64.mask_below(bits.to_u64())
+            ((cell_value >> bit.to_u64()) & mask).to_i32()
+        }
+    }
+}
+
+pub fn BitStorage.set(mut b: BitStorage, index: i32, value: i32) -> () fails { BitStorageError } {
+    let bits = BitStorage.bits(b)
+    if bits == 0i32 {
+        check_index(index, BitStorage.size(b))?
+        if value != 0i32 { fail BitStorageError.ValueOutOfRange { value, bits: 0i32 } }
+        return
+    }
+    let mask = std.u64.mask_below(bits.to_u64())
+    check_index(index, BitStorage.size(b))?
+    check_value(value, mask, bits)?
+    b = match move b {
+        .Zero { size } => .Zero { size },
+        .Simple { bits, size, values_per_long, data } => {
+            let cell = index / values_per_long
+            let cell_value = data[cell.to_u64()]
+            let bit = (index - cell * values_per_long) * bits
+            let cleared = cell_value ^ (((cell_value >> bit.to_u64()) & mask) << bit.to_u64())
+            data[cell.to_u64()] = cleared | ((value.to_u64() & mask) << bit.to_u64())
+            .Simple { bits, size, values_per_long, data }
+        }
+    }
+}
+
+// getAndSet: returns the old value.
+pub fn BitStorage.get_and_set(mut b: BitStorage, index: i32, value: i32) -> i32 fails { BitStorageError } {
+    let bits = BitStorage.bits(b)
+    check_index(index, BitStorage.size(b))?
+    if bits == 0i32 {
+        if value != 0i32 { fail BitStorageError.ValueOutOfRange { value, bits: 0i32 } }
+        return 0i32
+    }
+    let mask = std.u64.mask_below(bits.to_u64())
+    check_value(value, mask, bits)?
+    let pair = match move b {
+        .Zero { size } => (BitStorage.Zero { size }, 0i32),
+        .Simple { bits, size, values_per_long, data } => {
+            let cell = index / values_per_long
+            let cell_value = data[cell.to_u64()]
+            let bit = (index - cell * values_per_long) * bits
+            let old = ((cell_value >> bit.to_u64()) & mask).to_i32()
+            let cleared = cell_value ^ (((cell_value >> bit.to_u64()) & mask) << bit.to_u64())
+            data[cell.to_u64()] = cleared | ((value.to_u64() & mask) << bit.to_u64())
+            (BitStorage.Simple { bits, size, values_per_long, data }, old)
+        }
+    }
+    b = pair.0
+    pair.1
+}
+
+pub fn BitStorage.fill(mut b: BitStorage, value: i32) -> () fails { BitStorageError } {
+    let bits = BitStorage.bits(b)
+    if bits == 0i32 {
+        if value != 0i32 { fail BitStorageError.ValueOutOfRange { value, bits: 0i32 } }
+        return
+    }
+    let mask = std.u64.mask_below(bits.to_u64())
+    check_value(value, mask, bits)?
+    let mut_cell_start: u64 = value.to_u64() & mask
+    let mut_offset = bits
+    while mut_offset < 64i32 {
+        mut_cell_start = mut_cell_start | (mut_cell_start << mut_offset.to_u64())
+        mut_offset <<= 1
+    }
+    b = match move b {
+        .Zero { size } => .Zero { size },
+        .Simple { bits, size, values_per_long, data } => {
+            let len = data.len()
+            let filled = Vec.filled<u64>(len, mut_cell_start)
+            .Simple { bits, size, values_per_long, data: filled }
+        }
+    }
+}
+
+// unpack(int[] output): every value in index order.
+pub fn BitStorage.unpack(b: BitStorage) -> Vec<i32> {
+    match b {
+        .Zero { size } => Vec.filled<i32>(size.to_u64(), 0i32),
+        .Simple { bits, size, values_per_long, data } => {
+            let mask = std.u64.mask_below(bits.to_u64())
+            let out = Vec.new<i32>()
+            let cell_idx: u64 = 0u64
+            while cell_idx < data.len() {
+                let cell_value = data[cell_idx]
+                let k: i32 = 0i32
+                while k < values_per_long && out.len() < size.to_u64() {
+                    out.push(((cell_value >> (k * bits).to_u64()) & mask).to_i32())
+                    k += 1i32
+                }
+                cell_idx += 1u64
+            }
+            out
+        }
+    }
+}
+
+pub fn BitStorage.to_copy(b: BitStorage) -> BitStorage {
+    match b {
+        .Zero { size } => .Zero { size },
+        .Simple { bits, size, values_per_long, data } => .Simple { bits, size, values_per_long, data: data.clone() },
+    }
+}

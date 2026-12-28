@@ -33,3 +33,34 @@ bare int record). Tests run standalone in `item/component/payload_tests.blood`.
   its minimal Int tag form only fills the type's fn fields.
 - ItemStack itself, and the item/block Component-payload types (Food, Tool,
   Equippable, ...), are deferred with the Codec framework.
+
+## Chunk storage (`level/chunk/`)
+
+`chunk_pos.blood` (`ChunkPos`), `data_layer.blood` (`DataLayer`),
+`strategy.blood` (`Strategy`/`Configuration`), `palette.blood` (`Palette`) and
+`paletted_container.blood` (`PalettedContainer`); `chunk_error.blood` holds the
+`ChunkError` they share. Tests: `chunk_tests.blood` and
+`paletted_container_tests.blood` (plus `src/util/bit_storage_tests.blood` for
+the storage primitive).
+
+- `ChunkPos` packs `(x, z)` into Java's long key (`x` low 32 bits), hashes with
+  Java's constants (goldens pinned in `chunk_tests.blood`), and keeps the
+  block/region helpers with SectionPos arithmetic inlined (`c >> 4` /
+  `c << 4`). `isValid` waits for `ChunkPyramid.MAX_CHUNK_COORDINATE_VALUE`;
+  codecs wait for the Codec framework.
+- `Palette` is one struct tagged by `PaletteKind` (Single, Linear, HashMap,
+  Global). `id_for` returns `PaletteId` (`Id` or `Resize { bits, value }`)
+  instead of invoking Java's `PaletteResize` callback; the container answers
+  `Resize` by rebuilding its data at the next configuration, re-encoding the
+  old cells and retrying. `GlobalPalette` reads a `core.IdMapper<T>` passed
+  in. Elements compare by `Eq` and the hash-map palette is a Vec scan, so
+  palette identity is structural rather than Java reference identity.
+- `Strategy`/`Configuration` keep Java's bit-count tables for block states,
+  noise biomes and biomes; the container's resize path rebuilds data every
+  time instead of reusing it when the configuration is unchanged (same
+  observable state). `ThreadingDetector`, Codec, FriendlyByteBuf read/write
+  and `LevelChunkSection` (needs `BlockState`/`FluidState`/biomes) stay
+  deferred.
+- Consumer-style Java APIs become returned Vecs (`get_all`, `count` ->
+  `Vec<PaletteCount<T>>`, `for_each_in_palette`); `count`/`get_all` keep
+  first-seen order instead of Java's hash order. `copy` is named `to_copy`.
