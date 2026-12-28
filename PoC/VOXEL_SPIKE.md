@@ -44,6 +44,10 @@ Measured native (Windows, `blood run --release`, single-threaded, 640x480, 32x16
 - dump: 640x480 BMP, terrain patch with grass/dirt/stone faces, sky where empty
 - `blood test`: 7 passed, 0 failed
 
+The 640x480 dump of that scene (`--dump`, release build) is `voxel/render.png`:
+
+![voxel spike render](voxel/render.png)
+
 ## Render-path decision
 
 Draw the world with the CPU rasterizer into an RGBA8 framebuffer in Blood and present it with
