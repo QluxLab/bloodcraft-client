@@ -1,0 +1,143 @@
+namespace voxel
+
+// Voxel grid and mesh builder: one quad (two triangles) per exposed block
+// face, hidden faces dropped.
+
+pub const BLOCK_AIR: u8 = 0u8
+pub const BLOCK_GRASS: u8 = 1u8
+pub const BLOCK_DIRT: u8 = 2u8
+pub const BLOCK_STONE: u8 = 3u8
+
+pub struct Grid {
+    pub sx: u64,
+    pub sy: u64,
+    pub sz: u64,
+    pub cells: Vec<u8>,
+}
+
+pub fn Grid.new(sx: u64, sy: u64, sz: u64) -> Grid {
+    let cells = Vec.filled<u8>(sx * sy * sz, BLOCK_AIR)
+    Grid { sx, sy, sz, cells }
+}
+
+pub fn cell_index(g: Grid, x: u64, y: u64, z: u64) -> u64 {
+    (y * g.sz + z) * g.sx + x
+}
+
+/// Out-of-bounds reads return air, so the grid boundary exposes faces.
+pub fn Grid.get(g: Grid, x: u64, y: u64, z: u64) -> u8 {
+    if x >= g.sx || y >= g.sy || z >= g.sz { BLOCK_AIR } else { g.cells[cell_index(g, x, y, z)] }
+}
+
+pub fn Grid.set(mut g: Grid, x: u64, y: u64, z: u64, block: u8) {
+    if x < g.sx && y < g.sy && z < g.sz {
+        g.cells[cell_index(g, x, y, z)] = block
+    }
+}
+
+@derive(Copy)
+pub struct Vertex {
+    pub pos: V3,
+    pub u: f32,
+    pub v: f32,
+}
+
+@derive(Copy)
+pub struct Tri {
+    pub a: Vertex,
+    pub b: Vertex,
+    pub c: Vertex,
+    pub shade: f32,
+}
+
+@derive(Copy)
+pub struct FaceSpec {
+    pub nx: i64,
+    pub ny: i64,
+    pub nz: i64,
+    /// Four corner ids in ring order matching UV corners (0,0) (1,0) (1,1) (0,1).
+    /// Corner bits: bit 0 = x, bit 1 = y, bit 2 = z.
+    pub corners: [u64; 4],
+    pub shade: f32,
+}
+
+// Face order: 0 +y, 1 -y, 2 +x, 3 -x, 4 +z, 5 -z.
+// `shade` bakes a fake directional light like vanilla's per-face brightness.
+// Ring order puts the texture's top (v = 0) on the y = 1 corners of side faces.
+pub const FACES: [FaceSpec; 6] = [
+    FaceSpec { nx: 0i64, ny: 1i64, nz: 0i64, corners: [2u64, 3u64, 7u64, 6u64], shade: 1.0 },
+    FaceSpec { nx: 0i64, ny: -1i64, nz: 0i64, corners: [0u64, 1u64, 5u64, 4u64], shade: 0.55 },
+    FaceSpec { nx: 1i64, ny: 0i64, nz: 0i64, corners: [3u64, 7u64, 5u64, 1u64], shade: 0.80 },
+    FaceSpec { nx: -1i64, ny: 0i64, nz: 0i64, corners: [6u64, 2u64, 0u64, 4u64], shade: 0.80 },
+    FaceSpec { nx: 0i64, ny: 0i64, nz: 1i64, corners: [6u64, 7u64, 5u64, 4u64], shade: 0.68 },
+    FaceSpec { nx: 0i64, ny: 0i64, nz: -1i64, corners: [2u64, 3u64, 1u64, 0u64], shade: 0.68 },
+];
+
+/// Atlas tile for a block face: grass shows its top tile above, dirt below
+/// and the side tile everywhere else; dirt and stone are uniform.
+pub fn tile_for(block: u8, face: u64) -> u64 {
+    if block == BLOCK_GRASS {
+        if face == 0u64 { TILE_GRASS_TOP } else if face == 1u64 { TILE_DIRT } else { TILE_GRASS_SIDE }
+    } else if block == BLOCK_DIRT {
+        TILE_DIRT
+    } else {
+        TILE_STONE
+    }
+}
+
+priv fn corner_world(x: u64, y: u64, z: u64, corner: u64) -> V3 {
+    let cx = (corner & 1u64).to_f32()
+    let cy = ((corner >> 1u64) & 1u64).to_f32()
+    let cz = ((corner >> 2u64) & 1u64).to_f32()
+    V3.new(x.to_f32() + cx, y.to_f32() + cy, z.to_f32() + cz)
+}
+
+/// One quad per exposed face of every non-air cell; neighbours that are solid
+/// hide the shared face, the grid boundary counts as air.
+pub fn build_mesh(g: Grid) -> Vec<Tri> {
+    let tris = Vec.new<Tri>()
+    let y: u64 = 0u64
+    while y < g.sy {
+        let z: u64 = 0u64
+        while z < g.sz {
+            let x: u64 = 0u64
+            while x < g.sx {
+                let block = g.cells[cell_index(g, x, y, z)]
+                if block != BLOCK_AIR {
+                    let f: u64 = 0u64
+                    while f < 6u64 {
+                        let spec = FACES[f]
+                        let nx = x.to_i64() + spec.nx
+                        let ny = y.to_i64() + spec.ny
+                        let nz = z.to_i64() + spec.nz
+                        let neighbor = if nx < 0i64 || ny < 0i64 || nz < 0i64 {
+                            BLOCK_AIR
+                        } else {
+                            Grid.get(g, nx.to_u64(), ny.to_u64(), nz.to_u64())
+                        }
+                        if neighbor == BLOCK_AIR {
+                            let tile = tile_for(block, f)
+                            let (u0, v0) = tile_uv(tile, 0u64, 0u64)
+                            let (u1, v1) = tile_uv(tile, 1u64, 1u64)
+                            let c0 = spec.corners[0u64]
+                            let c1 = spec.corners[1u64]
+                            let c2 = spec.corners[2u64]
+                            let c3 = spec.corners[3u64]
+                            let a = Vertex { pos: corner_world(x, y, z, c0), u: u0, v: v0 }
+                            let b = Vertex { pos: corner_world(x, y, z, c1), u: u1, v: v0 }
+                            let c = Vertex { pos: corner_world(x, y, z, c2), u: u1, v: v1 }
+                            let d = Vertex { pos: corner_world(x, y, z, c3), u: u0, v: v1 }
+                            tris.push(Tri { a, b, c, shade: spec.shade })
+                            tris.push(Tri { a, b: c, c: d, shade: spec.shade })
+                        }
+                        f += 1u64
+                    }
+                }
+                x += 1u64
+            }
+            z += 1u64
+        }
+        y += 1u64
+    }
+    tris
+}

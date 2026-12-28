@@ -1,0 +1,73 @@
+namespace voxel
+
+// Minimal 3D math for the voxel render spike: vectors, a look-at camera and
+// perspective projection into pixel space.
+
+/// Near plane: points at or behind it are dropped by `Camera.project`.
+pub const NEAR: f32 = 0.05
+
+@derive(Copy, Eq, Show)
+pub struct V3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+pub fn V3.new(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+
+pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+pub fn V3.scale(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+pub fn V3.length(a: V3) -> f32 { std.f32.sqrt(V3.dot(a, a)) }
+
+pub fn V3.normalize(a: V3) -> V3 {
+    let l = V3.length(a)
+    if l > 0.000001 { V3.scale(a, 1.0 / l) } else { V3.new(0.0, 0.0, 0.0) }
+}
+
+@derive(Copy)
+pub struct Camera {
+    pub pos: V3,
+    pub right: V3,
+    pub up: V3,
+    pub fwd: V3,
+    pub focal: f32,
+}
+
+/// Look-at camera; `fov_y_rad` is the vertical field of view.
+pub fn Camera.look_at(pos: V3, target: V3, fov_y_rad: f32, h: u64) -> Camera {
+    let fwd = V3.normalize(V3.sub(target, pos))
+    let right = V3.normalize(V3.cross(fwd, V3.new(0.0, 1.0, 0.0)))
+    let up = V3.cross(right, fwd)
+    let focal = (h.to_f32() * 0.5) / std.f32.tan(fov_y_rad * 0.5)
+    Camera { pos, right, up, fwd, focal }
+}
+
+/// Camera on `radius` around `center` at `height` above it, `yaw` radians
+/// around Y; yaw 0 looks from +z toward the center.
+pub fn Camera.orbit(center: V3, yaw: f32, radius: f32, height: f32, fov_y_rad: f32, h: u64) -> Camera {
+    let (s, c) = std.f32.sin_cos(yaw)
+    let pos = V3.new(center.x + radius * s, center.y + height, center.z + radius * c)
+    Camera.look_at(pos, center, fov_y_rad, h)
+}
+
+/// Projects a world point to screen pixels: `(sx, sy, view_depth)`.
+/// `.None` when the point is at or behind the near plane.
+pub fn Camera.project(cam: Camera, w: u64, h: u64, p: V3) -> Option<(f32, f32, f32)> {
+    let rel = V3.sub(p, cam.pos)
+    let z = V3.dot(rel, cam.fwd)
+    if z <= NEAR { return .None }
+    let k = cam.focal / z
+    let sx = w.to_f32() * 0.5 + V3.dot(rel, cam.right) * k
+    let sy = h.to_f32() * 0.5 - V3.dot(rel, cam.up) * k
+    .Some((sx, sy, z))
+}
